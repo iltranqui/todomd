@@ -1,7 +1,7 @@
 use crate::core::model::{Category, ColorTag, State};
 use crate::core::ops;
 use crate::core::store::Store;
-use crate::persist::atomic::FileStore;
+
 use crate::tui::{keymap, ui};
 
 use crossterm::{
@@ -11,7 +11,7 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io;
-use std::path::PathBuf;
+
 
 #[derive(Debug, Clone)]
 pub enum RowRef {
@@ -38,7 +38,7 @@ pub enum PopupState {
 
 pub struct App {
     pub state: State,
-    pub store: FileStore,
+    pub store: Box<dyn Store>,
     pub rows: Vec<RowRef>,
     pub cursor: usize,
     pub scroll: usize,
@@ -48,8 +48,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(path: PathBuf) -> anyhow::Result<Self> {
-        let store = FileStore::new(path);
+    pub fn new(store: Box<dyn Store>) -> anyhow::Result<Self> {
         let state = store.load()?;
         let mut app = Self {
             state,
@@ -61,6 +60,7 @@ impl App {
             show_notes: false,
             exit: false,
         };
+
         app.rebuild_rows();
         Ok(app)
     }
@@ -91,15 +91,6 @@ impl App {
         }
     }
 
-    fn ensure_visible(&mut self, height: usize) {
-        // Simple logic: if cursor < scroll, scroll = cursor
-        // if cursor >= scroll + height, scroll = cursor - height + 1
-        if self.cursor < self.scroll {
-            self.scroll = self.cursor;
-        } else if self.cursor >= self.scroll + height {
-            self.scroll = self.cursor.saturating_sub(height).saturating_add(1);
-        }
-    }
 
     pub fn run(&mut self) -> anyhow::Result<()> {
         enable_raw_mode()?;
@@ -283,10 +274,8 @@ impl App {
                 if let Some(RowRef::Item { id, depth, .. }) = self.rows.get(self.cursor) {
                     if *depth == 0 {
                          ops::toggle_done(&self.store, *id)?;
-                    } else {
-                         if let Some(sub) = self.find_sub_by_id(*id) {
-                             ops::edit_subtask(&self.store, 0, *id, None, Some(!sub.done), None)?;
-                         }
+                    } else if let Some(sub) = self.find_sub_by_id(*id) {
+                         ops::edit_subtask(&self.store, 0, *id, None, Some(!sub.done), None)?;
                     }
                     self.reload()?;
                 }
@@ -379,8 +368,8 @@ impl App {
             }
             event::KeyCode::Enter => {
                 // Commit action
-                match &mut self.mode {
-                    InputMode::Popup(state) => match state {
+                if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
                         PopupState::AddTodo { category, input, notes, .. } => {
                             ops::add_todo(&self.store, *category, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) })?;
                         },
@@ -407,8 +396,7 @@ impl App {
                             }
                         },
                         PopupState::Message { .. } => {}
-                    },
-                    _ => {}
+                    }
                 }
                 self.reload()?;
                 self.mode = InputMode::Normal;
@@ -444,50 +432,41 @@ impl App {
             event::KeyCode::Char(c) => {
                 // Append to input
                  match &mut self.mode {
-                    InputMode::Popup(state) => match state {
-                        PopupState::AddTodo { input, notes, editing_notes, .. } | 
-                        PopupState::EditTodo { input, notes, editing_notes, .. } |
-                        PopupState::AddSub { input, notes, editing_notes, .. } |
-                        PopupState::EditSub { input, notes, editing_notes, .. } => {
-                            if *editing_notes {
-                                notes.push(c);
-                            } else {
-                                input.push(c);
-                            }
-                        },
-                        _ => {}
+                    InputMode::Popup(PopupState::AddTodo { input, notes, editing_notes, .. }) | 
+                    InputMode::Popup(PopupState::EditTodo { input, notes, editing_notes, .. }) |
+                    InputMode::Popup(PopupState::AddSub { input, notes, editing_notes, .. }) |
+                    InputMode::Popup(PopupState::EditSub { input, notes, editing_notes, .. }) => {
+                        if *editing_notes {
+                            notes.push(c);
+                        } else {
+                            input.push(c);
+                        }
                     },
                     _ => {}
                  }
             }
             event::KeyCode::Backspace => {
                  match &mut self.mode {
-                    InputMode::Popup(state) => match state {
-                        PopupState::AddTodo { input, notes, editing_notes, .. } | 
-                        PopupState::EditTodo { input, notes, editing_notes, .. } |
-                        PopupState::AddSub { input, notes, editing_notes, .. } |
-                        PopupState::EditSub { input, notes, editing_notes, .. } => {
-                            if *editing_notes {
-                                notes.pop();
-                            } else {
-                                input.pop();
-                            }
-                        },
-                        _ => {}
+                    InputMode::Popup(PopupState::AddTodo { input, notes, editing_notes, .. }) | 
+                    InputMode::Popup(PopupState::EditTodo { input, notes, editing_notes, .. }) |
+                    InputMode::Popup(PopupState::AddSub { input, notes, editing_notes, .. }) |
+                    InputMode::Popup(PopupState::EditSub { input, notes, editing_notes, .. }) => {
+                        if *editing_notes {
+                            notes.pop();
+                        } else {
+                            input.pop();
+                        }
                     },
                     _ => {}
                  }
             }
             event::KeyCode::Tab => {
                  match &mut self.mode {
-                    InputMode::Popup(state) => match state {
-                        PopupState::AddTodo { editing_notes, .. } | 
-                        PopupState::EditTodo { editing_notes, .. } |
-                        PopupState::AddSub { editing_notes, .. } |
-                        PopupState::EditSub { editing_notes, .. } => {
-                            *editing_notes = !*editing_notes;
-                        },
-                        _ => {}
+                    InputMode::Popup(PopupState::AddTodo { editing_notes, .. }) | 
+                    InputMode::Popup(PopupState::EditTodo { editing_notes, .. }) |
+                    InputMode::Popup(PopupState::AddSub { editing_notes, .. }) |
+                    InputMode::Popup(PopupState::EditSub { editing_notes, .. }) => {
+                        *editing_notes = !*editing_notes;
                     },
                     _ => {}
                  }
@@ -538,7 +517,7 @@ impl App {
     fn find_sub_by_id(&self, sub_id: u64) -> Option<&crate::core::model::SubTask> {
          for cat in State::all_categories() {
              for todo in self.state.get_category(cat) {
-                 if let Some(sub) = self.find_sub_recursive(&todo.subtasks, sub_id) {
+                 if let Some(sub) = find_sub_recursive(&todo.subtasks, sub_id) {
                      return Some(sub);
                  }
              }
@@ -546,13 +525,14 @@ impl App {
          None
     }
 
-    fn find_sub_recursive<'a>(&self, subs: &'a [crate::core::model::SubTask], id: u64) -> Option<&'a crate::core::model::SubTask> {
-        for sub in subs {
-            if sub.id == id { return Some(sub); }
-            if let Some(found) = self.find_sub_recursive(&sub.subtasks, id) {
-                return Some(found);
-            }
+}
+
+fn find_sub_recursive(subs: &[crate::core::model::SubTask], id: u64) -> Option<&crate::core::model::SubTask> {
+    for sub in subs {
+        if sub.id == id { return Some(sub); }
+        if let Some(found) = find_sub_recursive(&sub.subtasks, id) {
+            return Some(found);
         }
-        None
     }
+    None
 }

@@ -81,11 +81,14 @@ pub fn remove_todo(store: &dyn Store, id: u64) -> Result<()> {
 }
 
 pub fn toggle_done(store: &dyn Store, id: u64) -> Result<()> {
-    // If it's in completed, move to default previous or ask? 
-    // CLI: `todo done <id>` moves to Completed.
-    // CLI: `todo undo <id> <category>` moves out.
-    // Here we can implement generic move, but for convenience `mark_done` is specific.
-    move_todo(store, id, Category::Completed)
+    let state = store.load()?;
+    let is_completed = state.completed.iter().any(|t| t.id == id);
+    
+    if is_completed {
+        move_todo(store, id, Category::Short)
+    } else {
+        move_todo(store, id, Category::Completed)
+    }
 }
 
 // Helper to find parent vec of an item and swap
@@ -106,13 +109,11 @@ pub fn reorder_item(store: &dyn Store, id: u64, move_up: bool) -> Result<()> {
                     vec[idx-1].updated_at = now;
                     modified = true;
                 }
-            } else {
-                if idx < vec.len() - 1 {
-                    vec.swap(idx, idx + 1);
-                    vec[idx].updated_at = now;
-                    vec[idx+1].updated_at = now;
-                    modified = true;
-                }
+            } else if idx < vec.len() - 1 {
+                vec.swap(idx, idx + 1);
+                vec[idx].updated_at = now;
+                vec[idx+1].updated_at = now;
+                modified = true;
             }
             if modified { break; }
         }
@@ -139,7 +140,7 @@ pub fn reorder_item(store: &dyn Store, id: u64, move_up: bool) -> Result<()> {
     }
 }
 
-fn reorder_in_subs(subs: &mut Vec<SubTask>, id: u64, move_up: bool, now: i64) -> bool {
+fn reorder_in_subs(subs: &mut [SubTask], id: u64, move_up: bool, now: i64) -> bool {
     // Check direct children
     if let Some(idx) = subs.iter().position(|s| s.id == id) {
         if move_up {
@@ -149,13 +150,11 @@ fn reorder_in_subs(subs: &mut Vec<SubTask>, id: u64, move_up: bool, now: i64) ->
                 subs[idx-1].updated_at = now;
                 return true;
             }
-        } else {
-            if idx < subs.len() - 1 {
-                subs.swap(idx, idx + 1);
-                subs[idx].updated_at = now;
-                subs[idx+1].updated_at = now;
-                return true;
-            }
+        } else if idx < subs.len() - 1 {
+            subs.swap(idx, idx + 1);
+            subs[idx].updated_at = now;
+            subs[idx+1].updated_at = now;
+            return true;
         }
         return false; // Found but couldn't move
     }
@@ -171,7 +170,7 @@ fn reorder_in_subs(subs: &mut Vec<SubTask>, id: u64, move_up: bool, now: i64) ->
 }
 
 // Recursive add subtask
-pub fn add_subtask(store: &dyn Store, parent_id: u64, title: String, notes: Option<String>) -> Result<u64> {
+pub fn add_subtask(store: &dyn Store, _parent_id: u64, title: String, notes: Option<String>) -> Result<u64> {
     let mut state = store.load()?;
     let id = state.next_id;
     state.next_id += 1;
@@ -192,14 +191,14 @@ pub fn add_subtask(store: &dyn Store, parent_id: u64, title: String, notes: Opti
     for cat in State::all_categories() {
         let vec = state.get_category_mut(cat);
         for todo in vec.iter_mut() {
-            if todo.id == parent_id {
+            if todo.id == _parent_id {
                 todo.subtasks.push(sub.clone());
                 todo.updated_at = now;
                 added = true;
                 break;
             }
             // Recurse
-            if add_to_sub(&mut todo.subtasks, parent_id, &sub, now) {
+            if add_to_sub(&mut todo.subtasks, _parent_id, &sub, now) {
                 todo.updated_at = now;
                 added = true;
                 break;
@@ -212,11 +211,11 @@ pub fn add_subtask(store: &dyn Store, parent_id: u64, title: String, notes: Opti
         store.save(&state)?;
         Ok(id)
     } else {
-        bail!("Parent not found: {}", parent_id)
+        bail!("Parent not found: {}", _parent_id)
     }
 }
 
-fn add_to_sub(subs: &mut Vec<SubTask>, parent_id: u64, new_sub: &SubTask, now: i64) -> bool {
+fn add_to_sub(subs: &mut [SubTask], parent_id: u64, new_sub: &SubTask, now: i64) -> bool {
     for sub in subs.iter_mut() {
         if sub.id == parent_id {
             sub.subtasks.push(new_sub.clone());
@@ -231,7 +230,7 @@ fn add_to_sub(subs: &mut Vec<SubTask>, parent_id: u64, new_sub: &SubTask, now: i
     false
 }
 
-pub fn edit_subtask(store: &dyn Store, parent_id: u64, sub_id: u64, title: Option<String>, done: Option<bool>, notes: Option<String>) -> Result<()> {
+pub fn edit_subtask(store: &dyn Store, _parent_id: u64, sub_id: u64, title: Option<String>, done: Option<bool>, notes: Option<String>) -> Result<()> {
     // NOTE: parent_id argument is legacy/optimization? 
     // If we have unique sub_id, we can ignore parent_id or use it to narrow search.
     // TUI calls this with `todo_id` as parent for L2 subs.
@@ -241,7 +240,6 @@ pub fn edit_subtask(store: &dyn Store, parent_id: u64, sub_id: u64, title: Optio
     // Actually our old implementation used `parent_id` to find Todo.
     // New recursive: `sub_id` is unique. We can ignore `parent_id` or check it.
     // Let's implement finding by `sub_id` globally for simplicity.
-    
     let mut state = store.load()?;
     let now = Local::now().timestamp();
     
@@ -266,7 +264,7 @@ pub fn edit_subtask(store: &dyn Store, parent_id: u64, sub_id: u64, title: Optio
     }
 }
 
-fn edit_in_subs(subs: &mut Vec<SubTask>, sub_id: u64, title: &Option<String>, done: Option<bool>, notes: &Option<String>, now: i64) -> bool {
+fn edit_in_subs(subs: &mut [SubTask], sub_id: u64, title: &Option<String>, done: Option<bool>, notes: &Option<String>, now: i64) -> bool {
     for sub in subs.iter_mut() {
         if sub.id == sub_id {
             if let Some(t) = title { sub.title = t.clone(); }
@@ -309,6 +307,7 @@ pub fn remove_subtask(store: &dyn Store, _parent_id: u64, sub_id: u64) -> Result
     }
 }
 
+#[allow(clippy::ptr_arg)]
 fn remove_from_subs(subs: &mut Vec<SubTask>, sub_id: u64, now: i64) -> bool {
     if let Some(idx) = subs.iter().position(|s| s.id == sub_id) {
         subs.remove(idx);
@@ -357,7 +356,7 @@ pub fn set_color(store: &dyn Store, id: u64, color: ColorTag) -> Result<()> {
     }
 }
 
-fn set_color_in_subs(subs: &mut Vec<SubTask>, id: u64, color: ColorTag, now: i64) -> bool {
+fn set_color_in_subs(subs: &mut [SubTask], id: u64, color: ColorTag, now: i64) -> bool {
     for sub in subs.iter_mut() {
         if sub.id == id {
             sub.color = color;
@@ -371,3 +370,65 @@ fn set_color_in_subs(subs: &mut Vec<SubTask>, id: u64, color: ColorTag, now: i64
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::store::Store;
+    use std::sync::Mutex;
+
+    struct MockStore {
+        state: Mutex<State>,
+    }
+
+    impl MockStore {
+        fn new(state: State) -> Self {
+            Self { state: Mutex::new(state) }
+        }
+    }
+
+    impl Store for MockStore {
+        fn load(&self) -> Result<State> {
+            Ok(self.state.lock().unwrap().clone())
+        }
+        fn save(&self, state: &State) -> Result<()> {
+            *self.state.lock().unwrap() = state.clone();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_add_and_edit_todo() {
+        let store = MockStore::new(State::new());
+        
+        let id = add_todo(&store, Category::Short, "Buy milk".to_string(), None).unwrap();
+        assert_eq!(id, 1);
+        
+        let state = store.load().unwrap();
+        assert_eq!(state.short.len(), 1);
+        assert_eq!(state.short[0].title, "Buy milk");
+        
+        edit_todo(&store, id, Some("Buy eggs".to_string()), Some("Organic".to_string())).unwrap();
+        let state = store.load().unwrap();
+        assert_eq!(state.short[0].title, "Buy eggs");
+        assert_eq!(state.short[0].notes, Some("Organic".to_string()));
+    }
+
+    #[test]
+    fn test_toggle_done() {
+        let store = MockStore::new(State::new());
+        let id = add_todo(&store, Category::Short, "Task".to_string(), None).unwrap();
+        
+        toggle_done(&store, id).unwrap();
+        let state = store.load().unwrap();
+        assert_eq!(state.short.len(), 0);
+        assert_eq!(state.completed.len(), 1);
+        assert_eq!(state.completed[0].title, "Task");
+        
+        toggle_done(&store, id).unwrap();
+        let state = store.load().unwrap();
+        assert_eq!(state.completed.len(), 0);
+        assert_eq!(state.short.len(), 1);
+    }
+}
+

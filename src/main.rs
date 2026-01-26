@@ -1,11 +1,8 @@
-mod core;
-mod persist;
-mod tui;
-
-use crate::core::model::{Category, State};
-use crate::core::ops;
-use crate::core::store::Store;
-use crate::persist::atomic::FileStore;
+use todomd::core::model::{Category, State};
+use todomd::core::ops;
+use todomd::core::store::Store;
+use todomd::persist::atomic::FileStore;
+use todomd::tui;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use chrono::Local;
@@ -104,11 +101,15 @@ enum SubCommands {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let path = PathBuf::from("todo.md");
-    let store = FileStore::new(path.clone());
+    let db_path = PathBuf::from("todo.parquet");
+    
+    let file_store = FileStore::new(path);
+    let trueno_store = todomd::persist::trueno_store::TruenoStore::new(db_path);
+    let store: Box<dyn Store> = Box::new(todomd::persist::dual_store::DualStore::new(file_store, trueno_store));
 
     match cli.command {
         Some(Commands::Tui) | None => {
-            let mut app = tui::app::App::new(path)?;
+            let mut app = tui::app::App::new(store)?;
             app.run()?;
         }
         Some(Commands::Add { category, title, notes }) => {

@@ -1,10 +1,10 @@
 [package]
 name = "todomd"
-version = "0.1.0"
-edition = "2021"
+version = "0.2.0"
+edition = "2026"
 description = "A simple markdown-based todo list CLI and TUI"
 license = "MIT"
-repository = "https://github.com/user/todomd"
+repository = "https://github.com/iltranqui/todomd"
 
 [dependencies]
 anyhow = "1.0"
@@ -15,3 +15,6 @@ ratatui = "0.26"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "1.0"
 tempfile = "3.10"
+trueno-db = "0.3"
+arrow = "54.0"
+parquet = "54.0"

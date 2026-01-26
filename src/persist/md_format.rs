@@ -4,39 +4,6 @@ use chrono::{DateTime, Local};
 
 /// Parses the todo.md content into State
 pub fn parse(content: &str) -> Result<State> {
-    let state = State::new();
-    let mut current_cat: Option<Category> = None;
-    let max_id = 0;
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        if let Some(cat_str) = line.strip_prefix("## ") {
-            if let Some(cat) = Category::from_str(cat_str.trim()) {
-                current_cat = Some(cat);
-            }
-            continue;
-        }
-
-        // Parse Todo Item: - [ ] (id:N) Title {meta}
-        if line.starts_with("- [") {
-            if let Some(cat) = current_cat {
-                // Check if it's a subtask (indented) - actually line.trim() removes indent
-                // So we need to check original line for indentation if we were strict about it.
-                // But the requirement says "Subtasks are indented by two spaces".
-                // Since I'm iterating on `line` which is trimmed, I can't distinguish indent easier.
-                // Let's iterate with indices or keep raw line.
-                // Actually the robust way is to track the "current parent" if we see an indentation.
-                // BUT, detailed requirements say: "A subtask belongs to the most recent parent todo line"
-                // Let's use a simpler state machine approach.
-            }
-        }
-    }
-    
-    // Re-impl with a state machine approach to handle subtasks correctly
     parse_state_machine(content)
 }
 
@@ -52,27 +19,6 @@ fn parse_state_machine(content: &str) -> Result<State> {
     let mut state = State::new();
     let mut current_cat: Option<Category> = None;
     let mut max_id = 0;
-    
-    // Stack to track hierarchy: (indent_level, pointer_to_item)
-    // Actually we can't play with pointers easily in Rust without unsafe or Rc/RefCell.
-    // Standard approach: parse into a tree structure or use indices.
-    // Using indices: Vector of (indent, list_index_in_parent). 
-    // But structure is: Todo -> Sub -> Sub.
-    // Easier: 
-    // 1. Parse lines into intermediate "FlatItem { indent, item }"
-    // 2. Reconstruct hierarchy.
-    
-    struct FlatItem {
-        indent: usize,
-        id: u64,
-        title: String,
-        done: bool,
-        notes: Option<String>, // only for root todos?
-        created: i64,
-        updated: i64,
-        color: ColorTag,
-        is_todo_root: bool, // distinguishing ## Header vs - Item
-    }
 
     // But we write directly to state. 
     // Let's stick to "Current Parent" tracking.
@@ -116,7 +62,7 @@ fn parse_state_machine(content: &str) -> Result<State> {
             let after_bracket = &trimmed[5..].trim();
 
             let mut id_num = 0;
-            let mut title = String::new();
+            let mut title_val;
             let mut color = ColorTag::None;
             let mut created = 0;
             let mut updated = 0;
@@ -133,19 +79,19 @@ fn parse_state_machine(content: &str) -> Result<State> {
 
                 if id_num > max_id { max_id = id_num; }
                 
-                title = rest.to_string();
-                if let Some(start_meta) = title.rfind('{') {
-                    if let Some(end_meta) = title.rfind('}') {
+                title_val = rest.to_string();
+                if let Some(start_meta) = title_val.rfind('{') {
+                    if let Some(end_meta) = title_val.rfind('}') {
                         if end_meta > start_meta {
-                            let meta_str = &title[start_meta+1..end_meta];
+                            let meta_str = &title_val[start_meta+1..end_meta];
                             parse_metadata(meta_str, &mut color, &mut created, &mut updated);
-                            title = title[..start_meta].trim().to_string();
+                            title_val = title_val[..start_meta].trim().to_string();
                         }
                     }
                 }
              } else {
                  // Fallback if formatting broken? Skip or take whole line?
-                 title = after_bracket.to_string();
+                 title_val = after_bracket.to_string();
              }
 
             let now_ts = Local::now().timestamp();
@@ -161,7 +107,7 @@ fn parse_state_machine(content: &str) -> Result<State> {
             if indent == 0 {
                 let todo = Todo {
                     id: id_num,
-                    title,
+                    title: title_val,
                     notes: None,
                     created_at: created,
                     updated_at: updated,
@@ -177,7 +123,7 @@ fn parse_state_machine(content: &str) -> Result<State> {
                     if let Some(parent) = vec.get_mut(i1) {
                          let sub = SubTask {
                             id: id_num,
-                            title,
+                            title: title_val,
                             done,
                             created_at: created,
                             updated_at: updated,
@@ -197,7 +143,7 @@ fn parse_state_machine(content: &str) -> Result<State> {
                             if let Some(parent) = grandparent.subtasks.get_mut(i2) {
                                 let sub = SubTask {
                                     id: id_num,
-                                    title,
+                                    title: title_val,
                                     done,
                                     created_at: created,
                                     updated_at: updated,
@@ -349,3 +295,39 @@ fn format_metadata(color: ColorTag, created: i64, updated: i64) -> String {
         updated_dt.to_rfc3339()
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_and_to_markdown() {
+        let content = r#"## Short
+- [ ] (id:1) Task 1 {c:none, created:2026-01-26T21:00:00+01:00, updated:2026-01-26T21:00:00+01:00}
+  This is a note
+  - [x] (sid:2) Subtask 1 {c:red, created:2026-01-26T21:05:00+01:00, updated:2026-01-26T21:05:00+01:00}
+
+## Completed
+- [x] (id:3) Done Task {c:green, created:2026-01-26T20:00:00+01:00, updated:2026-01-26T21:10:00+01:00}
+"#;
+
+        let state = parse(content).unwrap();
+        
+        assert_eq!(state.short.len(), 1);
+        assert_eq!(state.short[0].title, "Task 1");
+        assert_eq!(state.short[0].subtasks.len(), 1);
+        assert_eq!(state.short[0].subtasks[0].title, "Subtask 1");
+        assert_eq!(state.short[0].subtasks[0].done, true);
+        assert_eq!(state.completed.len(), 1);
+        assert_eq!(state.completed[0].id, 3);
+
+        let output = to_markdown(&state);
+        // The output might have slightly different formatting (indentation, newlines) 
+        // but it should be parseable back to the same state.
+        let state2 = parse(&output).unwrap();
+        assert_eq!(state.short.len(), state2.short.len());
+        assert_eq!(state.short[0].title, state2.short[0].title);
+        assert_eq!(state.short[0].subtasks[0].id, state2.short[0].subtasks[0].id);
+    }
+}
+

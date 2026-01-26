@@ -132,3 +132,27 @@ impl State {
         [Category::Short, Category::Medium, Category::Long, Category::Completed]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_category_from_str() {
+        assert_eq!(Category::from_str("short"), Some(Category::Short));
+        assert_eq!(Category::from_str("s"), Some(Category::Short));
+        assert_eq!(Category::from_str("MEDIUM"), Some(Category::Medium));
+        assert_eq!(Category::from_str("l"), Some(Category::Long));
+        assert_eq!(Category::from_str("done"), Some(Category::Completed));
+        assert_eq!(Category::from_str("invalid"), None);
+    }
+
+    #[test]
+    fn test_color_tag_from_str() {
+        assert_eq!(ColorTag::from_str("red"), ColorTag::Red);
+        assert_eq!(ColorTag::from_str("BLUE"), ColorTag::Blue);
+        assert_eq!(ColorTag::from_str("none"), ColorTag::None);
+        assert_eq!(ColorTag::from_str("invalid"), ColorTag::None);
+    }
+}
+

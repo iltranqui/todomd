@@ -226,7 +226,7 @@ fn count_subs_recursive(subs: &[crate::core::model::SubTask]) -> (usize, usize) 
     (done, total)
 }
 
-fn find_sub_in_cat<'a>(app: &'a App, cat: Category, id: u64) -> Option<&'a crate::core::model::SubTask> {
+fn find_sub_in_cat(app: &App, cat: Category, id: u64) -> Option<&crate::core::model::SubTask> {
     for todo in app.state.get_category(cat) {
         if let Some(sub) = find_sub_recursive_static(&todo.subtasks, id) {
             return Some(sub);
@@ -235,7 +235,7 @@ fn find_sub_in_cat<'a>(app: &'a App, cat: Category, id: u64) -> Option<&'a crate
     None
 }
 
-fn find_sub_recursive_static<'a>(subs: &'a [crate::core::model::SubTask], id: u64) -> Option<&'a crate::core::model::SubTask> {
+fn find_sub_recursive_static(subs: &[crate::core::model::SubTask], id: u64) -> Option<&crate::core::model::SubTask> {
     for sub in subs {
         if sub.id == id { return Some(sub); }
         if let Some(found) = find_sub_recursive_static(&sub.subtasks, id) {
@@ -315,6 +315,6 @@ fn format_duration(seconds: i64) -> String {
     }
 }
 
-fn find_todo_in_state<'a>(app: &'a App, cat: Category, id: u64) -> Option<&'a crate::core::model::Todo> {
+fn find_todo_in_state(app: &App, cat: Category, id: u64) -> Option<&crate::core::model::Todo> {
     app.state.get_category(cat).iter().find(|t| t.id == id)
 }

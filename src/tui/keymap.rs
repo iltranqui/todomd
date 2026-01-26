@@ -58,7 +58,7 @@ pub fn map_key(key: KeyEvent) -> Action {
         KeyCode::Char('c') => Action::Color,
         KeyCode::Char('C') => Action::CompleteTask,
         KeyCode::Tab => Action::Tab,
-        KeyCode::Char(c) if c.is_digit(10) => {
+        KeyCode::Char(c) if c.is_ascii_digit() => {
              if let Some(digit) = c.to_digit(10) {
                  if digit <= 7 { Action::SelectColor(digit as usize) } else { Action::None }
              } else { Action::None }
