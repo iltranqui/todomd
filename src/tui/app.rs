@@ -1,6 +1,7 @@
 use crate::core::model::{Category, ColorTag, State};
 use crate::core::ops;
 use crate::core::store::Store;
+use chrono::Local;
 
 use crate::tui::{keymap, ui};
 
@@ -25,12 +26,53 @@ pub enum InputMode {
     Popup(PopupState),
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum FocusedField {
+    Title,
+    Notes,
+    Created,
+    Updated,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PopupState {
-    AddTodo { category: Category, input: String, notes: String, editing_notes: bool },
-    EditTodo { id: u64, input: String, notes: String, editing_notes: bool },
-    AddSub { todo_id: u64, input: String, notes: String, editing_notes: bool },
-    EditSub { todo_id: u64, sub_id: u64, input: String, notes: String, editing_notes: bool },
+    AddTodo { 
+        category: Category, 
+        input: String, 
+        notes: String, 
+        created_at: i64,
+        updated_at: i64,
+        focus: FocusedField,
+        date_unit: usize, // 0:Y, 1:M, 2:D, 3:H, 4:M, 5:S
+    },
+    EditTodo { 
+        id: u64, 
+        input: String, 
+        notes: String, 
+        created_at: i64,
+        updated_at: i64,
+        focus: FocusedField,
+        date_unit: usize,
+    },
+    AddSub { 
+        todo_id: u64, 
+        input: String, 
+        notes: String, 
+        created_at: i64,
+        updated_at: i64,
+        focus: FocusedField,
+        date_unit: usize,
+    },
+    EditSub { 
+        todo_id: u64, 
+        sub_id: u64, 
+        input: String, 
+        notes: String, 
+        created_at: i64,
+        updated_at: i64,
+        focus: FocusedField,
+        date_unit: usize,
+    },
     Move { id: u64, current_selection: usize }, // Selection 0-3 for categories
     DeleteConfirm { id: u64, is_sub: bool }, // Generic delete confirmation
     Message { text: String },
@@ -69,11 +111,13 @@ impl App {
         self.rows.clear();
         for cat in State::all_categories() {
             self.rows.push(RowRef::Header(cat));
-            // Collect todos to avoid borrow checker issues
-            let todos: Vec<_> = self.state.get_category(cat).iter().map(|t| (t.id, t.subtasks.clone())).collect();
-            for (id, subtasks) in todos {
-                self.rows.push(RowRef::Item { category: cat, id, depth: 0 });
-                self.add_subs_recursive(&subtasks, cat, 1);
+            // Collect and sort todos by created_at descending
+            let mut todos: Vec<_> = self.state.get_category(cat).iter().cloned().collect();
+            todos.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            
+            for todo in todos {
+                self.rows.push(RowRef::Item { category: cat, id: todo.id, depth: 0 });
+                self.add_subs_recursive(&todo.subtasks, cat, 1);
             }
         }
         // Adjust cursor if out of bounds
@@ -83,7 +127,9 @@ impl App {
     }
 
     fn add_subs_recursive(&mut self, subs: &[crate::core::model::SubTask], cat: Category, depth: usize) {
-        for sub in subs {
+        let mut sorted_subs = subs.to_vec();
+        sorted_subs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        for sub in sorted_subs {
             self.rows.push(RowRef::Item { category: cat, id: sub.id, depth });
             if !sub.subtasks.is_empty() {
                 self.add_subs_recursive(&sub.subtasks, cat, depth + 1);
@@ -156,11 +202,11 @@ impl App {
                         PopupState::Move { current_selection, .. } => {
                             *current_selection = (*current_selection + 1).min(3);
                         }
-                        PopupState::AddTodo { editing_notes, .. } |
-                        PopupState::EditTodo { editing_notes, .. } |
-                        PopupState::AddSub { editing_notes, .. } |
-                        PopupState::EditSub { editing_notes, .. } => {
-                            *editing_notes = true;
+                        PopupState::AddTodo { focus, .. } |
+                        PopupState::EditTodo { focus, .. } |
+                        PopupState::AddSub { focus, .. } |
+                        PopupState::EditSub { focus, .. } => {
+                            *focus = FocusedField::Notes;
                         }
                         _ => {}
                     }
@@ -173,11 +219,11 @@ impl App {
                         PopupState::Move { current_selection, .. } => {
                             *current_selection = current_selection.saturating_sub(1);
                         }
-                        PopupState::AddTodo { editing_notes, .. } |
-                        PopupState::EditTodo { editing_notes, .. } |
-                        PopupState::AddSub { editing_notes, .. } |
-                        PopupState::EditSub { editing_notes, .. } => {
-                            *editing_notes = false;
+                        PopupState::AddTodo { focus, .. } |
+                        PopupState::EditTodo { focus, .. } |
+                        PopupState::AddSub { focus, .. } |
+                        PopupState::EditSub { focus, .. } => {
+                            *focus = FocusedField::Title;
                         }
                         _ => {}
                     }
@@ -237,34 +283,42 @@ impl App {
             }
             keymap::Action::Add => {
                 let cat = self.get_current_category().unwrap_or(Category::Short);
+                let now = Local::now().timestamp();
                 self.mode = InputMode::Popup(PopupState::AddTodo { 
                     category: cat, 
                     input: String::new(), 
                     notes: String::new(), 
-                    editing_notes: false 
+                    created_at: now,
+                    updated_at: now,
+                    focus: FocusedField::Title,
+                    date_unit: 0,
                 });
             }
             keymap::Action::Edit => {
                  if let Some(RowRef::Item { id, depth, .. }) = self.rows.get(self.cursor) {
                      if *depth == 0 {
-                          // Todo
                           if let Some(todo) = self.find_todo(*id) {
                               self.mode = InputMode::Popup(PopupState::EditTodo { 
                                  id: *id, 
                                  input: todo.title.clone(), 
                                  notes: todo.notes.clone().unwrap_or_default(), 
-                                 editing_notes: false 
+                                 created_at: todo.created_at,
+                                 updated_at: todo.updated_at,
+                                 focus: FocusedField::Title,
+                                 date_unit: 0,
                              });
                           }
                      } else {
-                         // Subtask (generic)
                          if let Some(sub) = self.find_sub_by_id(*id) {
                               self.mode = InputMode::Popup(PopupState::EditSub {
-                                 todo_id: 0, // Ignored
+                                 todo_id: 0,
                                  sub_id: *id,
                                  input: sub.title.clone(),
                                  notes: sub.notes.clone().unwrap_or_default(),
-                                 editing_notes: false
+                                 created_at: sub.created_at,
+                                 updated_at: sub.updated_at,
+                                 focus: FocusedField::Title,
+                                 date_unit: 0,
                              });
                           }
                      }
@@ -275,7 +329,7 @@ impl App {
                     if *depth == 0 {
                          ops::toggle_done(&self.store, *id)?;
                     } else if let Some(sub) = self.find_sub_by_id(*id) {
-                         ops::edit_subtask(&self.store, 0, *id, None, Some(!sub.done), None)?;
+                         ops::edit_subtask(&self.store, 0, *id, None, Some(!sub.done), None, None, None)?;
                     }
                     self.reload()?;
                 }
@@ -336,21 +390,23 @@ impl App {
             }
             keymap::Action::NewSubtask => {
                 if let Some(RowRef::Item { id, .. }) = self.rows.get(self.cursor) {
-                    // Always add subtask to current item
+                    let now = Local::now().timestamp();
                     self.mode = InputMode::Popup(PopupState::AddSub { 
                         todo_id: *id, 
                         input: String::new(),
                         notes: String::new(),
-                        editing_notes: false
+                        created_at: now,
+                        updated_at: now,
+                        focus: FocusedField::Title,
+                        date_unit: 0,
                     });
                 }
             }
             keymap::Action::ToggleSubtask => {
-                // Same as MarkDone actually for subtasks. 'space' handling.
                 if let Some(RowRef::Item { id, depth, .. }) = self.rows.get(self.cursor) {
                     if *depth > 0 {
                          if let Some(sub) = self.find_sub_by_id(*id) {
-                             ops::edit_subtask(&self.store, 0, *id, None, Some(!sub.done), None)?;
+                             ops::edit_subtask(&self.store, 0, *id, None, Some(!sub.done), None, None, None)?;
                              self.reload()?;
                          }
                     }
@@ -367,20 +423,19 @@ impl App {
                 self.mode = InputMode::Normal;
             }
             event::KeyCode::Enter => {
-                // Commit action
                 if let InputMode::Popup(state) = &mut self.mode {
                     match state {
-                        PopupState::AddTodo { category, input, notes, .. } => {
-                            ops::add_todo(&self.store, *category, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) })?;
+                        PopupState::AddTodo { category, input, notes, created_at, updated_at, .. } => {
+                            ops::add_todo(&self.store, *category, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) }, Some(*created_at), Some(*updated_at))?;
                         },
-                        PopupState::EditTodo { id, input, notes, .. } => {
-                             ops::edit_todo(&self.store, *id, Some(input.clone()), Some(notes.clone()))?;
+                        PopupState::EditTodo { id, input, notes, created_at, updated_at, .. } => {
+                             ops::edit_todo(&self.store, *id, Some(input.clone()), Some(notes.clone()), Some(*created_at), Some(*updated_at))?;
                         },
-                         PopupState::AddSub { todo_id, input, notes, .. } => {
-                             ops::add_subtask(&self.store, *todo_id, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) })?;
+                         PopupState::AddSub { todo_id, input, notes, created_at, updated_at, .. } => {
+                             ops::add_subtask(&self.store, *todo_id, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) }, Some(*created_at), Some(*updated_at))?;
                           },
-                          PopupState::EditSub { todo_id, sub_id, input, notes, .. } => {
-                              ops::edit_subtask(&self.store, *todo_id, *sub_id, Some(input.clone()), None, Some(notes.clone()))?;
+                          PopupState::EditSub { sub_id, input, notes, created_at, updated_at, .. } => {
+                              ops::edit_subtask(&self.store, 0, *sub_id, Some(input.clone()), None, Some(notes.clone()), Some(*created_at), Some(*updated_at))?;
                           },
                          PopupState::DeleteConfirm { id, is_sub } => {
                              if *is_sub {
@@ -401,74 +456,120 @@ impl App {
                 self.reload()?;
                 self.mode = InputMode::Normal;
             }
-            event::KeyCode::Up | event::KeyCode::Char('k') => {
-                match &mut self.mode {
-                    InputMode::Popup(PopupState::Move { current_selection, .. }) => {
-                        *current_selection = current_selection.saturating_sub(1);
+            event::KeyCode::Tab => {
+                if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { focus, .. } | PopupState::EditTodo { focus, .. } |
+                        PopupState::AddSub { focus, .. } | PopupState::EditSub { focus, .. } => {
+                            *focus = match focus {
+                                FocusedField::Title => FocusedField::Notes,
+                                FocusedField::Notes => FocusedField::Created,
+                                FocusedField::Created => FocusedField::Updated,
+                                FocusedField::Updated => FocusedField::Title,
+                            };
+                        }
+                        _ => {}
                     }
-                    InputMode::Popup(PopupState::AddTodo { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditTodo { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::AddSub { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditSub { editing_notes, .. }) => {
-                        *editing_notes = false; // Up goes to Title (false)
-                    }
-                    _ => {}
                 }
             }
-             event::KeyCode::Down | event::KeyCode::Char('j') => {
-                match &mut self.mode {
-                    InputMode::Popup(PopupState::Move { current_selection, .. }) => {
-                        *current_selection = (*current_selection + 1).min(3);
+            event::KeyCode::Left => {
+                if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { focus, date_unit, .. } | PopupState::EditTodo { focus, date_unit, .. } |
+                        PopupState::AddSub { focus, date_unit, .. } | PopupState::EditSub { focus, date_unit, .. } => {
+                            if matches!(focus, FocusedField::Created | FocusedField::Updated) {
+                                *date_unit = date_unit.checked_sub(1).unwrap_or(5);
+                            }
+                        }
+                        _ => {}
                     }
-                    InputMode::Popup(PopupState::AddTodo { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditTodo { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::AddSub { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditSub { editing_notes, .. }) => {
-                        *editing_notes = true; // Down goes to Notes (true)
+                }
+            }
+            event::KeyCode::Right => {
+                if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { focus, date_unit, .. } | PopupState::EditTodo { focus, date_unit, .. } |
+                        PopupState::AddSub { focus, date_unit, .. } | PopupState::EditSub { focus, date_unit, .. } => {
+                            if matches!(focus, FocusedField::Created | FocusedField::Updated) {
+                                *date_unit = (*date_unit + 1) % 6;
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                }
+            }
+            event::KeyCode::Up => {
+                if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { focus, date_unit, created_at, updated_at, .. } | 
+                        PopupState::EditTodo { focus, date_unit, created_at, updated_at, .. } |
+                        PopupState::AddSub { focus, date_unit, created_at, updated_at, .. } | 
+                        PopupState::EditSub { focus, date_unit, created_at, updated_at, .. } => {
+                            match focus {
+                                FocusedField::Created => *created_at = adjust_timestamp(*created_at, *date_unit, 1),
+                                FocusedField::Updated => *updated_at = adjust_timestamp(*updated_at, *date_unit, 1),
+                                _ => {}
+                            }
+                        }
+                         PopupState::Move { current_selection, .. } => {
+                            *current_selection = current_selection.saturating_sub(1);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            event::KeyCode::Down => {
+                if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { focus, date_unit, created_at, updated_at, .. } | 
+                        PopupState::EditTodo { focus, date_unit, created_at, updated_at, .. } |
+                        PopupState::AddSub { focus, date_unit, created_at, updated_at, .. } | 
+                        PopupState::EditSub { focus, date_unit, created_at, updated_at, .. } => {
+                            match focus {
+                                FocusedField::Created => *created_at = adjust_timestamp(*created_at, *date_unit, -1),
+                                FocusedField::Updated => *updated_at = adjust_timestamp(*updated_at, *date_unit, -1),
+                                _ => {}
+                            }
+                        }
+                         PopupState::Move { current_selection, .. } => {
+                            *current_selection = (*current_selection + 1).min(3);
+                        }
+                        _ => {}
+                    }
                 }
             }
             event::KeyCode::Char(c) => {
-                // Append to input
-                 match &mut self.mode {
-                    InputMode::Popup(PopupState::AddTodo { input, notes, editing_notes, .. }) | 
-                    InputMode::Popup(PopupState::EditTodo { input, notes, editing_notes, .. }) |
-                    InputMode::Popup(PopupState::AddSub { input, notes, editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditSub { input, notes, editing_notes, .. }) => {
-                        if *editing_notes {
-                            notes.push(c);
-                        } else {
-                            input.push(c);
-                        }
-                    },
-                    _ => {}
+                 if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { input, notes, focus, .. } | 
+                        PopupState::EditTodo { input, notes, focus, .. } |
+                        PopupState::AddSub { input, notes, focus, .. } | 
+                        PopupState::EditSub { input, notes, focus, .. } => {
+                            match focus {
+                                FocusedField::Title => input.push(c),
+                                FocusedField::Notes => notes.push(c),
+                                _ => {}
+                            }
+                        },
+                        _ => {}
+                    }
                  }
             }
             event::KeyCode::Backspace => {
-                 match &mut self.mode {
-                    InputMode::Popup(PopupState::AddTodo { input, notes, editing_notes, .. }) | 
-                    InputMode::Popup(PopupState::EditTodo { input, notes, editing_notes, .. }) |
-                    InputMode::Popup(PopupState::AddSub { input, notes, editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditSub { input, notes, editing_notes, .. }) => {
-                        if *editing_notes {
-                            notes.pop();
-                        } else {
-                            input.pop();
-                        }
-                    },
-                    _ => {}
-                 }
-            }
-            event::KeyCode::Tab => {
-                 match &mut self.mode {
-                    InputMode::Popup(PopupState::AddTodo { editing_notes, .. }) | 
-                    InputMode::Popup(PopupState::EditTodo { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::AddSub { editing_notes, .. }) |
-                    InputMode::Popup(PopupState::EditSub { editing_notes, .. }) => {
-                        *editing_notes = !*editing_notes;
-                    },
-                    _ => {}
+                 if let InputMode::Popup(state) = &mut self.mode {
+                    match state {
+                        PopupState::AddTodo { input, notes, focus, .. } | 
+                        PopupState::EditTodo { input, notes, focus, .. } |
+                        PopupState::AddSub { input, notes, focus, .. } | 
+                        PopupState::EditSub { input, notes, focus, .. } => {
+                            match focus {
+                                FocusedField::Title => { input.pop(); }
+                                FocusedField::Notes => { notes.pop(); }
+                                _ => {}
+                            }
+                        },
+                        _ => {}
+                    }
                  }
             }
             _ => {}
@@ -535,4 +636,43 @@ fn find_sub_recursive(subs: &[crate::core::model::SubTask], id: u64) -> Option<&
         }
     }
     None
+}
+
+fn adjust_timestamp(ts: i64, unit: usize, delta: i64) -> i64 {
+    use chrono::{Datelike, Timelike, TimeZone};
+    let dt = Local.timestamp_opt(ts, 0).unwrap();
+    let (mut y, mut m, d, mut h, min, s) = (dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute(), dt.second());
+    
+    match unit {
+        0 => y += delta as i32,
+        1 => {
+            let mut nm = m as i32 + delta as i32;
+            while nm > 12 { nm -= 12; y += 1; }
+            while nm < 1 { nm += 12; y -= 1; }
+            m = nm as u32;
+        }
+        2 => {
+            let next = dt + chrono::Duration::days(delta);
+            return next.timestamp();
+        }
+        3 => {
+            let mut nh = h as i32 + delta as i32;
+            while nh >= 24 { nh -= 24; }
+            while nh < 0 { nh += 24; }
+            h = nh as u32;
+        }
+        4 => {
+            let next = dt + chrono::Duration::minutes(delta);
+            return next.timestamp();
+        }
+        5 => {
+            let next = dt + chrono::Duration::seconds(delta);
+            return next.timestamp();
+        }
+        _ => {}
+    }
+    
+    Local.with_ymd_and_hms(y, m, d, h, min, s).single()
+        .unwrap_or(dt) // Fallback for invalid dates
+        .timestamp()
 }

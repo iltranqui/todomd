@@ -3,7 +3,7 @@ use crate::core::store::Store;
 use anyhow::{bail, Result};
 use chrono::Local;
 
-pub fn add_todo(store: &dyn Store, category: Category, title: String, notes: Option<String>) -> Result<u64> {
+pub fn add_todo(store: &dyn Store, category: Category, title: String, notes: Option<String>, created_at: Option<i64>, updated_at: Option<i64>) -> Result<u64> {
     let mut state = store.load()?;
     let id = state.next_id;
     state.next_id += 1;
@@ -13,8 +13,8 @@ pub fn add_todo(store: &dyn Store, category: Category, title: String, notes: Opt
         id,
         title,
         notes,
-        created_at: now,
-        updated_at: now,
+        created_at: created_at.unwrap_or(now),
+        updated_at: updated_at.unwrap_or(now),
         color: ColorTag::None,
         subtasks: Vec::new(),
     };
@@ -24,7 +24,7 @@ pub fn add_todo(store: &dyn Store, category: Category, title: String, notes: Opt
     Ok(id)
 }
 
-pub fn edit_todo(store: &dyn Store, id: u64, title: Option<String>, notes: Option<String>) -> Result<()> {
+pub fn edit_todo(store: &dyn Store, id: u64, title: Option<String>, notes: Option<String>, created_at: Option<i64>, updated_at: Option<i64>) -> Result<()> {
     let mut state = store.load()?;
     let now = Local::now().timestamp();
     
@@ -33,7 +33,9 @@ pub fn edit_todo(store: &dyn Store, id: u64, title: Option<String>, notes: Optio
         if let Some(todo) = vec.iter_mut().find(|t| t.id == id) {
             if let Some(t) = title { todo.title = t; }
             if let Some(n) = notes { todo.notes = Some(n); }
-            todo.updated_at = now;
+            if let Some(c) = created_at { todo.created_at = c; }
+            if let Some(u) = updated_at { todo.updated_at = u; }
+            else { todo.updated_at = now; }
             store.save(&state)?;
             return Ok(());
         }
@@ -170,7 +172,7 @@ fn reorder_in_subs(subs: &mut [SubTask], id: u64, move_up: bool, now: i64) -> bo
 }
 
 // Recursive add subtask
-pub fn add_subtask(store: &dyn Store, _parent_id: u64, title: String, notes: Option<String>) -> Result<u64> {
+pub fn add_subtask(store: &dyn Store, _parent_id: u64, title: String, notes: Option<String>, created_at: Option<i64>, updated_at: Option<i64>) -> Result<u64> {
     let mut state = store.load()?;
     let id = state.next_id;
     state.next_id += 1;
@@ -180,8 +182,8 @@ pub fn add_subtask(store: &dyn Store, _parent_id: u64, title: String, notes: Opt
         id,
         title,
         done: false,
-        created_at: now,
-        updated_at: now,
+        created_at: created_at.unwrap_or(now),
+        updated_at: updated_at.unwrap_or(now),
         color: ColorTag::None,
         notes,
         subtasks: Vec::new(),
@@ -230,16 +232,7 @@ fn add_to_sub(subs: &mut [SubTask], parent_id: u64, new_sub: &SubTask, now: i64)
     false
 }
 
-pub fn edit_subtask(store: &dyn Store, _parent_id: u64, sub_id: u64, title: Option<String>, done: Option<bool>, notes: Option<String>) -> Result<()> {
-    // NOTE: parent_id argument is legacy/optimization? 
-    // If we have unique sub_id, we can ignore parent_id or use it to narrow search.
-    // TUI calls this with `todo_id` as parent for L2 subs.
-    // For L3, TUI might pass L2 id? Or TUI might not know hierarchy easily.
-    // `app.rs` knows parent because of `RowRef`.
-    // Let's rely on recursive search for `sub_id`. `parent_id` is hint?
-    // Actually our old implementation used `parent_id` to find Todo.
-    // New recursive: `sub_id` is unique. We can ignore `parent_id` or check it.
-    // Let's implement finding by `sub_id` globally for simplicity.
+pub fn edit_subtask(store: &dyn Store, _parent_id: u64, sub_id: u64, title: Option<String>, done: Option<bool>, notes: Option<String>, created_at: Option<i64>, updated_at: Option<i64>) -> Result<()> {
     let mut state = store.load()?;
     let now = Local::now().timestamp();
     
@@ -247,7 +240,7 @@ pub fn edit_subtask(store: &dyn Store, _parent_id: u64, sub_id: u64, title: Opti
     for cat in State::all_categories() {
         let vec = state.get_category_mut(cat);
         for todo in vec.iter_mut() {
-             if edit_in_subs(&mut todo.subtasks, sub_id, &title, done, &notes, now) {
+             if edit_in_subs(&mut todo.subtasks, sub_id, &title, done, &notes, created_at, updated_at, now) {
                  todo.updated_at = now;
                  found = true;
                  break;
@@ -264,16 +257,18 @@ pub fn edit_subtask(store: &dyn Store, _parent_id: u64, sub_id: u64, title: Opti
     }
 }
 
-fn edit_in_subs(subs: &mut [SubTask], sub_id: u64, title: &Option<String>, done: Option<bool>, notes: &Option<String>, now: i64) -> bool {
+fn edit_in_subs(subs: &mut [SubTask], sub_id: u64, title: &Option<String>, done: Option<bool>, notes: &Option<String>, created_at: Option<i64>, updated_at: Option<i64>, now: i64) -> bool {
     for sub in subs.iter_mut() {
         if sub.id == sub_id {
             if let Some(t) = title { sub.title = t.clone(); }
             if let Some(d) = done { sub.done = d; }
             if let Some(n) = notes { sub.notes = Some(n.clone()); }
-            sub.updated_at = now;
+            if let Some(c) = created_at { sub.created_at = c; }
+            if let Some(u) = updated_at { sub.updated_at = u; }
+            else { sub.updated_at = now; }
             return true;
         }
-        if edit_in_subs(&mut sub.subtasks, sub_id, title, done, notes, now) {
+        if edit_in_subs(&mut sub.subtasks, sub_id, title, done, notes, created_at, updated_at, now) {
             sub.updated_at = now;
             return true;
         }

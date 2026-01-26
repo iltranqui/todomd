@@ -1,6 +1,6 @@
 use crate::core::model::{Category, ColorTag, State, SubTask, Todo};
 use anyhow::Result;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 /// Parses the todo.md content into State
 pub fn parse(content: &str) -> Result<State> {
@@ -229,10 +229,18 @@ fn parse_metadata(meta: &str, color: &mut ColorTag, created: &mut i64, updated: 
         } else if let Some(val) = part.strip_prefix("created:") {
             if let Ok(dt) = DateTime::parse_from_rfc3339(val) {
                 *created = dt.timestamp();
+            } else if let Ok(ndt) = NaiveDateTime::parse_from_str(val, "%Y/%m/%d %H:%M:%S") {
+                if let Some(dt) = Local.from_local_datetime(&ndt).single() {
+                    *created = dt.timestamp();
+                }
             }
         } else if let Some(val) = part.strip_prefix("updated:") {
             if let Ok(dt) = DateTime::parse_from_rfc3339(val) {
                 *updated = dt.timestamp();
+            } else if let Ok(ndt) = NaiveDateTime::parse_from_str(val, "%Y/%m/%d %H:%M:%S") {
+                if let Some(dt) = Local.from_local_datetime(&ndt).single() {
+                    *updated = dt.timestamp();
+                }
             }
         }
     }
@@ -286,13 +294,14 @@ fn write_subtasks(out: &mut String, subs: &[SubTask], level: usize) {
 }
 
 fn format_metadata(color: ColorTag, created: i64, updated: i64) -> String {
-    let created_dt: DateTime<Local> = DateTime::from(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(created as u64));
-    let updated_dt: DateTime<Local> = DateTime::from(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(updated as u64));
+    use chrono::TimeZone;
+    let created_dt: DateTime<Local> = Local.timestamp_opt(created, 0).unwrap();
+    let updated_dt: DateTime<Local> = Local.timestamp_opt(updated, 0).unwrap();
     
     format!("c:{}, created:{}, updated:{}", 
         color.as_str(), 
-        created_dt.to_rfc3339(), 
-        updated_dt.to_rfc3339()
+        created_dt.format("%Y/%m/%d %H:%M:%S"), 
+        updated_dt.format("%Y/%m/%d %H:%M:%S")
     )
 }
 
@@ -303,12 +312,12 @@ mod tests {
     #[test]
     fn test_parse_and_to_markdown() {
         let content = r#"## Short
-- [ ] (id:1) Task 1 {c:none, created:2026-01-26T21:00:00+01:00, updated:2026-01-26T21:00:00+01:00}
+- [ ] (id:1) Task 1 {c:none, created:2026/01/26 21:00:00, updated:2026/01/26 21:00:00}
   This is a note
-  - [x] (sid:2) Subtask 1 {c:red, created:2026-01-26T21:05:00+01:00, updated:2026-01-26T21:05:00+01:00}
+  - [x] (sid:2) Subtask 1 {c:red, created:2026/01/26 21:05:00, updated:2026/01/26 21:05:00}
 
 ## Completed
-- [x] (id:3) Done Task {c:green, created:2026-01-26T20:00:00+01:00, updated:2026-01-26T21:10:00+01:00}
+- [x] (id:3) Done Task {c:green, created:2026/01/26 20:00:00, updated:2026/01/26 21:10:00}
 "#;
 
         let state = parse(content).unwrap();

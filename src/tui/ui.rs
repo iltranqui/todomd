@@ -1,5 +1,5 @@
 use crate::core::model::{Category, ColorTag};
-use crate::tui::app::{App, InputMode, PopupState, RowRef};
+use crate::tui::app::{App, FocusedField, InputMode, PopupState, RowRef};
 use chrono::Local;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -50,41 +50,69 @@ fn draw_popup(f: &mut Frame, popup: &PopupState) {
         .border_style(Style::default().fg(Color::Yellow));
     
     match popup {
-        PopupState::AddTodo { input, notes, editing_notes, .. } |
-        PopupState::EditTodo { input, notes, editing_notes, .. } => {
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .margin(1)
-                .constraints([Constraint::Length(3), Constraint::Min(0)])
-                .split(area);
-
-            let title_block = Block::default()
-                .borders(Borders::ALL)
-                .title(" Title ")
-                .border_style(Style::default().fg(if !*editing_notes { Color::Yellow } else { Color::White }));
-            let p_title = Paragraph::new(input.as_str()).block(title_block);
-            f.render_widget(p_title, chunks[0]);
-
-            let notes_block = Block::default()
-                .borders(Borders::ALL)
-                .title(" Notes ")
-                .border_style(Style::default().fg(if *editing_notes { Color::Yellow } else { Color::White }));
-            let p_notes = Paragraph::new(notes.as_str()).block(notes_block).wrap(Wrap { trim: true });
-            f.render_widget(p_notes, chunks[1]);
+        PopupState::AddTodo { input, notes, created_at, updated_at, focus, date_unit, .. } |
+        PopupState::EditTodo { input, notes, created_at, updated_at, focus, date_unit, .. } |
+        PopupState::AddSub { input, notes, created_at, updated_at, focus, date_unit, .. } |
+        PopupState::EditSub { input, notes, created_at, updated_at, focus, date_unit, .. } => {
+            let area = centered_rect(80, 50, f.size());
+            f.render_widget(Clear, area);
             
+            // Outer block for title
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .title(match popup {
+                    PopupState::AddTodo { .. } => " Add Todo ",
+                    PopupState::EditTodo { .. } => " Edit Todo ",
+                    PopupState::AddSub { .. } => " Add Subtask ",
+                    PopupState::EditSub { .. } => " Edit Subtask ",
+                    _ => " Edit ",
+                })
+                .border_style(Style::default().fg(Color::Yellow));
             f.render_widget(block, area);
-        }
-        PopupState::AddSub { input, .. } | PopupState::EditSub { input, .. } => {
-            let chunks = Layout::default()
+
+            let inner_area = area.inner(&ratatui::layout::Margin { horizontal: 1, vertical: 1 });
+
+            let outer_chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(70), Constraint::Min(25)])
+                .split(inner_area);
+            
+            // Left: Title & Notes
+            let left_chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .margin(1)
                 .constraints([Constraint::Length(3), Constraint::Min(0)])
-                .split(area);
-            let sub_block = Block::default().borders(Borders::ALL).title(" Subtask Title ");
-            let p = Paragraph::new(input.as_str()).block(sub_block);
-            f.render_widget(p, chunks[0]);
-            f.render_widget(block, area);
+                .split(outer_chunks[0]);
+
+            let title_label = match popup {
+                PopupState::AddSub { .. } | PopupState::EditSub { .. } => " Subtask Title ",
+                _ => " Title ",
+            };
+
+            let title_style = if matches!(focus, FocusedField::Title) { Style::default().fg(Color::Yellow) } else { Style::default().fg(Color::White) };
+            let title_block = Block::default().borders(Borders::ALL).title(title_label).border_style(title_style);
+            f.render_widget(Paragraph::new(input.as_str()).block(title_block), left_chunks[0]);
+
+            let notes_style = if matches!(focus, FocusedField::Notes) { Style::default().fg(Color::Yellow) } else { Style::default().fg(Color::White) };
+            let notes_block = Block::default().borders(Borders::ALL).title(" Notes ").border_style(notes_style);
+            f.render_widget(Paragraph::new(notes.as_str()).block(notes_block).wrap(Wrap { trim: true }), left_chunks[1]);
+
+            // Right: Created & Updated
+            let right_chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(4), Constraint::Length(4), Constraint::Min(0)])
+                .split(outer_chunks[1]);
+
+            let c_style = if matches!(focus, FocusedField::Created) { Style::default().fg(Color::Yellow) } else { Style::default().fg(Color::White) };
+            let c_block = Block::default().borders(Borders::ALL).title(" Created At ").border_style(c_style);
+            let c_para = render_datetime(*created_at, matches!(focus, FocusedField::Created), *date_unit).block(c_block);
+            f.render_widget(c_para, right_chunks[0]);
+
+            let u_style = if matches!(focus, FocusedField::Updated) { Style::default().fg(Color::Yellow) } else { Style::default().fg(Color::White) };
+            let u_block = Block::default().borders(Borders::ALL).title(" Updated At ").border_style(u_style);
+            let u_para = render_datetime(*updated_at, matches!(focus, FocusedField::Updated), *date_unit).block(u_block);
+            f.render_widget(u_para, right_chunks[1]);
         }
+
         PopupState::DeleteConfirm { is_sub, .. } => {
             let text = if *is_sub { "Delete this subtask?\n(Enter to confirm, Esc to cancel)" } else { "Delete this todo and all its subtasks?\n(Enter to confirm, Esc to cancel)" };
             let p = Paragraph::new(text)
@@ -132,7 +160,7 @@ fn draw_document(f: &mut Frame, app: &mut App, area: Rect) {
     let end = (start + height).min(app.rows.len());
 
     let mut items = Vec::new();
-    let now = Local::now().timestamp();
+
 
     for (i, row) in app.rows.iter().enumerate().skip(start).take(end - start) {
         let is_selected = i == app.cursor;
@@ -164,8 +192,8 @@ fn draw_document(f: &mut Frame, app: &mut App, area: Rect) {
                             Style::default().fg(color)
                         };
                         
-                        let age_c = format_duration(now - todo.created_at);
-                        let age_u = format_duration(now - todo.updated_at);
+                        let time_c = format_timestamp(todo.created_at);
+                        let time_u = format_timestamp(todo.updated_at);
                         let sub_info = if !todo.subtasks.is_empty() {
                             let (done, total) = count_subs_recursive(&todo.subtasks);
                             format!(" subs {}/{}", done, total)
@@ -173,7 +201,7 @@ fn draw_document(f: &mut Frame, app: &mut App, area: Rect) {
                             String::new()
                         };
 
-                        let text = format!(" {} ({:3}) {}  u:{} c:{}{}", check, todo.id, todo.title, age_u, age_c, sub_info);
+                        let text = format!(" {} ({:3}) {:<40}  u: {}  c: {}{}", check, todo.id, todo.title, time_u, time_c, sub_info);
                         Line::from(vec![Span::styled(text, title_style)])
                     } else {
                         Line::from("Error: Todo not found")
@@ -195,10 +223,10 @@ fn draw_document(f: &mut Frame, app: &mut App, area: Rect) {
                             Style::default().fg(color)
                         };
 
-                        let age_u = format_duration(now - sub.updated_at);
+                        let time_u = format_timestamp(sub.updated_at);
                         let indent = "  ".repeat(*depth);
-                        
-                        let text = format!("{} {} ({}) {}  u:{}", indent, check, sub.id, sub.title, age_u);
+                        let title_pad = 40_usize.saturating_sub(indent.len());
+                        let text = format!("{} {} ({:3}) {:<width$}  u: {}", indent, check, sub.id, sub.title, time_u, width = title_pad);
                         Line::from(vec![Span::styled(text, title_style)])
                      } else {
                          Line::from("Error: Subtask not found")
@@ -305,16 +333,41 @@ fn get_color(tag: ColorTag, cat: Category) -> Color {
     }
 }
 
-fn format_duration(seconds: i64) -> String {
-    let seconds = seconds.max(0); 
-    let days = seconds / 86400;
-    if days > 0 {
-        format!("{}d", days)
-    } else {
-        "0d".to_string()
-    }
+fn format_timestamp(ts: i64) -> String {
+    use chrono::{DateTime, TimeZone};
+    let dt: DateTime<Local> = Local.timestamp_opt(ts, 0).unwrap();
+    dt.format("%Y/%m/%d %H:%M:%S").to_string()
 }
 
 fn find_todo_in_state(app: &App, cat: Category, id: u64) -> Option<&crate::core::model::Todo> {
     app.state.get_category(cat).iter().find(|t| t.id == id)
+}
+
+fn render_datetime(ts: i64, focused: bool, unit: usize) -> Paragraph<'static> {
+    use chrono::{Datelike, DateTime, TimeZone, Timelike};
+    let dt: DateTime<Local> = Local.timestamp_opt(ts, 0).unwrap();
+    
+    let parts = [
+        format!("{:04}", dt.year()),
+        format!("{:02}", dt.month()),
+        format!("{:02}", dt.day()),
+        format!("{:02}", dt.hour()),
+        format!("{:02}", dt.minute()),
+        format!("{:02}", dt.second()),
+    ];
+    
+    let mut spans = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let style = if focused && i == unit {
+            Style::default().fg(Color::Black).bg(Color::Yellow)
+        } else {
+            Style::default()
+        };
+        spans.push(Span::styled(p.clone(), style));
+        if i == 0 || i == 1 { spans.push(Span::raw("/")); }
+        else if i == 2 { spans.push(Span::raw(" ")); }
+        else if i == 3 || i == 4 { spans.push(Span::raw(":")); }
+    }
+    
+    Paragraph::new(Line::from(spans))
 }

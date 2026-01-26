@@ -5,7 +5,7 @@ use todomd::persist::atomic::FileStore;
 use todomd::tui;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use chrono::Local;
+use chrono::{Local, TimeZone};
 
 #[derive(Parser)]
 #[command(name = "todomd")]
@@ -79,6 +79,8 @@ enum SubCommands {
     Add {
         parent_id: u64,
         title: String,
+        #[arg(short, long)]
+        notes: Option<String>,
     },
     Edit {
         parent_id: u64,
@@ -87,6 +89,8 @@ enum SubCommands {
         title: Option<String>,
         #[arg(long)]
         done: Option<bool>,
+        #[arg(long)]
+        notes: Option<String>,
     },
     Rm {
         parent_id: u64,
@@ -114,7 +118,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Add { category, title, notes }) => {
             if let Some(cat) = Category::from_str(&category) {
-                let id = ops::add_todo(&store, cat, title, notes)?;
+                let id = ops::add_todo(&store, cat, title, notes, None, None)?;
                 println!("Added todo {} to {}", id, cat.as_str());
             } else {
                 println!("Invalid category: {}", category);
@@ -123,11 +127,14 @@ fn main() -> anyhow::Result<()> {
         Some(Commands::List { category }) => {
             if let Some(cat) = Category::from_str(&category) {
                  let state = store.load()?;
-                 let todos = state.get_category(cat);
+                 let mut todos: Vec<_> = state.get_category(cat).iter().cloned().collect();
+                 todos.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                  println!("## {}", cat.as_str());
                  for todo in todos {
                      println!("- [{}] ({}) {}", if cat == Category::Completed { "x" } else { " " }, todo.id, todo.title);
-                     for sub in &todo.subtasks {
+                     let mut sorted_subs = todo.subtasks.clone();
+                     sorted_subs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                     for sub in sorted_subs {
                          println!("  - [{}] ({}) {}", if sub.done { "x" } else { " " }, sub.id, sub.title);
                      }
                  }
@@ -136,7 +143,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Some(Commands::Edit { id, title, notes }) => {
-            ops::edit_todo(&store, id, title, notes)?;
+            ops::edit_todo(&store, id, title, notes, None, None)?;
             println!("Updated todo {}", id);
         }
         Some(Commands::Move { id, category }) => {
@@ -165,12 +172,12 @@ fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Sub { cmd }) => {
             match cmd {
-                SubCommands::Add { parent_id, title } => {
-                    let sid = ops::add_subtask(&store, parent_id, title, None)?;
+                SubCommands::Add { parent_id, title, notes } => {
+                    let sid = ops::add_subtask(&store, parent_id, title, notes, None, None)?;
                     println!("Added subtask {} to todo {}", sid, parent_id);
                 }
-                SubCommands::Edit { parent_id, sub_id, title, done } => {
-                    ops::edit_subtask(&store, parent_id, sub_id, title, done, None)?;
+                SubCommands::Edit { parent_id, sub_id, title, done, notes } => {
+                    ops::edit_subtask(&store, parent_id, sub_id, title, done, notes, None, None)?;
                     println!("Updated subtask {}", sub_id);
                 }
                 SubCommands::Rm { parent_id, sub_id } => {
@@ -178,7 +185,7 @@ fn main() -> anyhow::Result<()> {
                     println!("Removed subtask {}", sub_id);
                 }
                 SubCommands::Done { parent_id, sub_id } => {
-                    ops::edit_subtask(&store, parent_id, sub_id, None, Some(true), None)?;
+                    ops::edit_subtask(&store, parent_id, sub_id, None, Some(true), None, None, None)?;
                     println!("Marked subtask {} as done", sub_id);
                 }
             }
@@ -188,17 +195,19 @@ fn main() -> anyhow::Result<()> {
             let now = Local::now().timestamp();
             
             for cat in State::all_categories() {
-                let todos = state.get_category(cat);
+                let mut todos: Vec<_> = state.get_category(cat).iter().cloned().collect();
                 if todos.is_empty() { continue; }
+                todos.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                 
                 println!("\n{} ({})", cat.as_str().to_uppercase(), todos.len());
                 for todo in todos {
-                    let age_c_days = (now - todo.created_at).max(0) / 86400;
+                    let date_c = Local.timestamp_opt(todo.created_at, 0).unwrap().format("%Y/%m/%d %H:%M:%S");
+                    let date_u = Local.timestamp_opt(todo.updated_at, 0).unwrap().format("%Y/%m/%d %H:%M:%S");
                     let age_u_days = (now - todo.updated_at).max(0) / 86400;
                     
                     let color_str = todo.color.as_str();
                     
-                    // Recommendation logic
+                    // Recommendation logic (still based on days)
                     let rec = if cat != Category::Completed {
                          if age_u_days > 14 { "rec:red" }
                          else if age_u_days > 7 { "rec:yellow" }
@@ -207,8 +216,8 @@ fn main() -> anyhow::Result<()> {
                     
                     let rec_str = if !rec.is_empty() { format!("  {}", rec) } else { String::new() };
 
-                    println!("  {:3} [{:7}] created {:2}d  updated {:2}d   {}{}", 
-                        todo.id, color_str, age_c_days, age_u_days, todo.title, rec_str);
+                    println!("  {:3} [{:7}] c:{} u:{}   {}{}", 
+                        todo.id, color_str, date_c, date_u, todo.title, rec_str);
                         
                     // Subtasks summary
                     if !todo.subtasks.is_empty() {
