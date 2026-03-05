@@ -1,5 +1,5 @@
-use crate::core::model::{Category, ColorTag};
-use crate::tui::app::{App, FocusedField, InputMode, PopupState, RowRef};
+use crate::core::model::{Category, ColorTag, State};
+use crate::tui::app::{App, FocusedField, InputMode, PopupState, RowRef, ViewMode};
 use chrono::Local;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -25,14 +25,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         draw_document(f, app, chunks[0]);
     }
-    draw_help(f, chunks[1]);
+    draw_help(f, chunks[1], app.view_mode);
 
     if let InputMode::Popup(ref popup) = app.mode {
-        draw_popup(f, popup);
+        draw_popup(f, app, popup);
     }
 }
 
-fn draw_popup(f: &mut Frame, popup: &PopupState) {
+fn draw_popup(f: &mut Frame, app: &App, popup: &PopupState) {
     let area = centered_rect(60, 40, f.size());
     f.render_widget(Clear, area);
 
@@ -90,11 +90,13 @@ fn draw_popup(f: &mut Frame, popup: &PopupState) {
 
             let title_style = if matches!(focus, FocusedField::Title) { Style::default().fg(Color::Yellow) } else { Style::default().fg(Color::White) };
             let title_block = Block::default().borders(Borders::ALL).title(title_label).border_style(title_style);
+            let title_inner = title_block.inner(left_chunks[0]);
             f.render_widget(Paragraph::new(input.as_str()).block(title_block), left_chunks[0]);
 
             let notes_style = if matches!(focus, FocusedField::Notes) { Style::default().fg(Color::Yellow) } else { Style::default().fg(Color::White) };
             let notes_block = Block::default().borders(Borders::ALL).title(" Notes ").border_style(notes_style);
-            f.render_widget(Paragraph::new(notes.as_str()).block(notes_block).wrap(Wrap { trim: true }), left_chunks[1]);
+            let notes_inner = notes_block.inner(left_chunks[1]);
+            f.render_widget(Paragraph::new(notes.as_str()).block(notes_block).wrap(Wrap { trim: false }), left_chunks[1]);
 
             // Right: Created & Updated
             let right_chunks = Layout::default()
@@ -111,6 +113,20 @@ fn draw_popup(f: &mut Frame, popup: &PopupState) {
             let u_block = Block::default().borders(Borders::ALL).title(" Updated At ").border_style(u_style);
             let u_para = render_datetime(*updated_at, matches!(focus, FocusedField::Updated), *date_unit).block(u_block);
             f.render_widget(u_para, right_chunks[1]);
+
+            if let Some((cursor_field, cursor_index)) = app.current_popup_cursor() {
+                match cursor_field {
+                    FocusedField::Title => {
+                        let (x, y) = text_cursor_position(input, cursor_index, title_inner);
+                        f.set_cursor(x, y);
+                    }
+                    FocusedField::Notes => {
+                        let (x, y) = text_cursor_position(notes, cursor_index, notes_inner);
+                        f.set_cursor(x, y);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         PopupState::DeleteConfirm { is_sub, .. } => {
@@ -143,6 +159,13 @@ fn draw_popup(f: &mut Frame, popup: &PopupState) {
 }
 
 fn draw_document(f: &mut Frame, app: &mut App, area: Rect) {
+    match app.view_mode {
+        ViewMode::Classic => draw_classic_document(f, app, area),
+        ViewMode::Kanban => draw_kanban_document(f, app, area),
+    }
+}
+
+fn draw_classic_document(f: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::default().borders(Borders::ALL).title(" todomd ");
     let inner_area = block.inner(area);
     f.render_widget(block, area);
@@ -241,6 +264,129 @@ fn draw_document(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(list, inner_area);
 }
 
+fn draw_kanban_document(f: &mut Frame, app: &mut App, area: Rect) {
+    let block = Block::default().borders(Borders::ALL).title(" todomd kanban ");
+    let inner_area = block.inner(area);
+    f.render_widget(block, area);
+
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+        ])
+        .split(inner_area);
+
+    for (index, cat) in State::all_categories().iter().enumerate() {
+        draw_kanban_column(f, app, columns[index], *cat);
+    }
+}
+
+fn draw_kanban_column(f: &mut Frame, app: &App, area: Rect, cat: Category) {
+    if area.width < 3 || area.height < 3 {
+        return;
+    }
+
+    let rows = rows_for_category(app, cat);
+    let category_selected = matches!(
+        app.rows.get(app.cursor),
+        Some(RowRef::Header(selected_cat)) if *selected_cat == cat
+    ) || matches!(
+        app.rows.get(app.cursor),
+        Some(RowRef::Item { category, .. }) if *category == cat
+    );
+
+    let border_style = if category_selected {
+        Style::default()
+            .fg(category_color(cat))
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+
+    let title = format!(" {} ({}) ", cat.as_str(), rows.len());
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(border_style);
+    let inner_area = block.inner(area);
+    f.render_widget(block, area);
+
+    if inner_area.width == 0 || inner_area.height == 0 {
+        return;
+    }
+
+    if rows.is_empty() {
+        let empty = Paragraph::new("No tasks")
+            .style(Style::default().fg(Color::DarkGray))
+            .alignment(ratatui::layout::Alignment::Center);
+        f.render_widget(empty, inner_area);
+        return;
+    }
+
+    let max_items = inner_area.height as usize;
+    let selected_pos = rows.iter().position(|(row_index, _, _)| *row_index == app.cursor);
+    let start = match selected_pos {
+        Some(pos) if pos >= max_items => pos + 1 - max_items,
+        _ => 0,
+    };
+    let end = (start + max_items).min(rows.len());
+
+    let items: Vec<ListItem> = rows[start..end]
+        .iter()
+        .map(|(row_index, id, depth)| {
+            let is_selected = *row_index == app.cursor;
+            ListItem::new(render_kanban_row(app, cat, *id, *depth, inner_area.width, is_selected))
+        })
+        .collect();
+
+    f.render_widget(List::new(items), inner_area);
+}
+
+fn render_kanban_row(
+    app: &App,
+    cat: Category,
+    id: u64,
+    depth: usize,
+    width: u16,
+    is_selected: bool,
+) -> Line<'static> {
+    let base_color = category_color(cat);
+    if depth == 0 {
+        if let Some(todo) = find_todo_in_state(app, cat, id) {
+            let check = if cat == Category::Completed { "[x]" } else { "[ ]" };
+            let (done, total) = count_subs_recursive(&todo.subtasks);
+            let suffix = if total > 0 {
+                format!(" [{} / {}]", done, total)
+            } else {
+                String::new()
+            };
+            let text = truncate_for_width(
+                &format!("#{} {} {}{}", todo.id, check, todo.title, suffix),
+                width as usize,
+            );
+            return Line::from(vec![Span::styled(text, card_style(todo.color, cat, is_selected))]);
+        }
+    } else if let Some(sub) = find_sub_in_cat(app, cat, id) {
+        let check = if sub.done { "[x]" } else { "[ ]" };
+        let indent = "  ".repeat(depth.saturating_sub(1));
+        let text = truncate_for_width(
+            &format!("{}-> #{} {} {}", indent, sub.id, check, sub.title),
+            width as usize,
+        );
+        return Line::from(vec![Span::styled(text, card_style(sub.color, cat, is_selected))]);
+    }
+
+    let fallback_style = if is_selected {
+        Style::default().fg(Color::Black).bg(base_color)
+    } else {
+        Style::default().fg(base_color)
+    };
+    Line::from(vec![Span::styled("Error: item not found", fallback_style)])
+}
+
 fn count_subs_recursive(subs: &[crate::core::model::SubTask]) -> (usize, usize) {
     let mut done = 0;
     let mut total = 0;
@@ -273,9 +419,12 @@ fn find_sub_recursive_static(subs: &[crate::core::model::SubTask], id: u64) -> O
     None
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
+fn draw_help(f: &mut Frame, area: Rect, view_mode: ViewMode) {
     let block = Block::default().borders(Borders::TOP);
-    let text = "j/k move | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit";
+    let text = match view_mode {
+        ViewMode::Classic => "j/k move | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit",
+        ViewMode::Kanban => "j/k move | h/l lane | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit",
+    };
     let p = Paragraph::new(text).block(block).style(Style::default().fg(Color::DarkGray));
     f.render_widget(p, area);
 }
@@ -331,6 +480,95 @@ fn get_color(tag: ColorTag, cat: Category) -> Color {
             Category::Completed => Color::DarkGray,
         },
     }
+}
+
+fn category_color(cat: Category) -> Color {
+    match cat {
+        Category::Short => Color::Green,
+        Category::Medium => Color::Yellow,
+        Category::Long => Color::Blue,
+        Category::Completed => Color::DarkGray,
+    }
+}
+
+fn card_style(tag: ColorTag, cat: Category, is_selected: bool) -> Style {
+    let color = get_color(tag, cat);
+    if is_selected {
+        let fg = if color == Color::DarkGray {
+            Color::White
+        } else {
+            Color::Black
+        };
+        Style::default().fg(fg).bg(color).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(color)
+    }
+}
+
+fn rows_for_category(app: &App, cat: Category) -> Vec<(usize, u64, usize)> {
+    app.rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row_index, row)| match row {
+            RowRef::Item {
+                category,
+                id,
+                depth,
+            } if *category == cat => Some((row_index, *id, *depth)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn truncate_for_width(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let max_chars = width.saturating_sub(1);
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return ".".repeat(max_chars);
+    }
+    let mut truncated: String = text.chars().take(max_chars - 3).collect();
+    truncated.push_str("...");
+    truncated
+}
+
+fn text_cursor_position(text: &str, cursor_index: usize, area: Rect) -> (u16, u16) {
+    if area.width == 0 || area.height == 0 {
+        return (area.x, area.y);
+    }
+
+    let max_width = area.width as usize;
+    let max_height = area.height as usize;
+    let mut x = 0usize;
+    let mut y = 0usize;
+
+    for ch in text.chars().take(cursor_index) {
+        if ch == '\n' {
+            x = 0;
+            y += 1;
+            continue;
+        }
+
+        if x >= max_width {
+            x = 0;
+            y += 1;
+        }
+        x += 1;
+    }
+
+    if x >= max_width {
+        x = 0;
+        y += 1;
+    }
+
+    let clamped_x = x.min(max_width.saturating_sub(1));
+    let clamped_y = y.min(max_height.saturating_sub(1));
+    (area.x + clamped_x as u16, area.y + clamped_y as u16)
 }
 
 fn format_timestamp(ts: i64) -> String {

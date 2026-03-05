@@ -3,6 +3,7 @@ use todomd::core::ops;
 use todomd::core::store::Store;
 use todomd::persist::atomic::FileStore;
 use todomd::tui;
+use todomd::tui::app::ViewMode;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use chrono::{Local, TimeZone};
@@ -19,6 +20,8 @@ struct Cli {
 enum Commands {
     /// Launch the interactive TUI (default)
     Tui,
+    /// Launch the interactive TUI in Kanban view
+    Kanban,
     /// Add a new todo item
     Add {
         category: String,
@@ -114,6 +117,10 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Some(Commands::Tui) | None => {
             let mut app = tui::app::App::new(store)?;
+            app.run()?;
+        }
+        Some(Commands::Kanban) => {
+            let mut app = tui::app::App::new_with_view(store, ViewMode::Kanban)?;
             app.run()?;
         }
         Some(Commands::Add { category, title, notes }) => {

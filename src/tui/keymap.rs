@@ -5,6 +5,8 @@ pub enum Action {
     Quit,
     Up,
     Down,
+    Left,
+    Right,
     Top,
     Bottom,
     Add,
@@ -42,6 +44,8 @@ pub fn map_key(key: KeyEvent) -> Action {
                 Action::Down
             }
         },
+        KeyCode::Char('h') | KeyCode::Left => Action::Left,
+        KeyCode::Char('l') | KeyCode::Right => Action::Right,
         KeyCode::Char('K') => Action::ReorderUp,
         KeyCode::Char('J') => Action::ReorderDown,
         KeyCode::Char('g') => Action::Top, // Simplified, vim 'gg' implies state

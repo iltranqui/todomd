@@ -20,6 +20,12 @@ pub enum RowRef {
     Item { category: Category, id: u64, depth: usize },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Classic,
+    Kanban,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputMode {
     Normal,
@@ -39,7 +45,9 @@ pub enum PopupState {
     AddTodo { 
         category: Category, 
         input: String, 
+        title_cursor: usize,
         notes: String, 
+        notes_cursor: usize,
         created_at: i64,
         updated_at: i64,
         focus: FocusedField,
@@ -48,7 +56,9 @@ pub enum PopupState {
     EditTodo { 
         id: u64, 
         input: String, 
+        title_cursor: usize,
         notes: String, 
+        notes_cursor: usize,
         created_at: i64,
         updated_at: i64,
         focus: FocusedField,
@@ -57,7 +67,9 @@ pub enum PopupState {
     AddSub { 
         todo_id: u64, 
         input: String, 
+        title_cursor: usize,
         notes: String, 
+        notes_cursor: usize,
         created_at: i64,
         updated_at: i64,
         focus: FocusedField,
@@ -67,7 +79,9 @@ pub enum PopupState {
         todo_id: u64, 
         sub_id: u64, 
         input: String, 
+        title_cursor: usize,
         notes: String, 
+        notes_cursor: usize,
         created_at: i64,
         updated_at: i64,
         focus: FocusedField,
@@ -84,6 +98,7 @@ pub struct App {
     pub rows: Vec<RowRef>,
     pub cursor: usize,
     pub scroll: usize,
+    pub view_mode: ViewMode,
     pub mode: InputMode,
     pub show_notes: bool,
     pub exit: bool,
@@ -91,6 +106,10 @@ pub struct App {
 
 impl App {
     pub fn new(store: Box<dyn Store>) -> anyhow::Result<Self> {
+        Self::new_with_view(store, ViewMode::Classic)
+    }
+
+    pub fn new_with_view(store: Box<dyn Store>, view_mode: ViewMode) -> anyhow::Result<Self> {
         let state = store.load()?;
         let mut app = Self {
             state,
@@ -98,6 +117,7 @@ impl App {
             rows: Vec::new(),
             cursor: 0,
             scroll: 0,
+            view_mode,
             mode: InputMode::Normal,
             show_notes: false,
             exit: false,
@@ -253,6 +273,8 @@ impl App {
                     }
                 }
             }
+            keymap::Action::Left => self.move_kanban_horizontal(-1),
+            keymap::Action::Right => self.move_kanban_horizontal(1),
             keymap::Action::Up => {
                 self.cursor = self.cursor.saturating_sub(1);
                 if self.cursor < self.scroll {
@@ -287,7 +309,9 @@ impl App {
                 self.mode = InputMode::Popup(PopupState::AddTodo { 
                     category: cat, 
                     input: String::new(), 
+                    title_cursor: 0,
                     notes: String::new(), 
+                    notes_cursor: 0,
                     created_at: now,
                     updated_at: now,
                     focus: FocusedField::Title,
@@ -301,7 +325,9 @@ impl App {
                               self.mode = InputMode::Popup(PopupState::EditTodo { 
                                  id: *id, 
                                  input: todo.title.clone(), 
+                                 title_cursor: todo.title.chars().count(),
                                  notes: todo.notes.clone().unwrap_or_default(), 
+                                 notes_cursor: todo.notes.as_deref().unwrap_or_default().chars().count(),
                                  created_at: todo.created_at,
                                  updated_at: todo.updated_at,
                                  focus: FocusedField::Title,
@@ -314,7 +340,9 @@ impl App {
                                  todo_id: 0,
                                  sub_id: *id,
                                  input: sub.title.clone(),
+                                 title_cursor: sub.title.chars().count(),
                                  notes: sub.notes.clone().unwrap_or_default(),
+                                 notes_cursor: sub.notes.as_deref().unwrap_or_default().chars().count(),
                                  created_at: sub.created_at,
                                  updated_at: sub.updated_at,
                                  focus: FocusedField::Title,
@@ -394,7 +422,9 @@ impl App {
                     self.mode = InputMode::Popup(PopupState::AddSub { 
                         todo_id: *id, 
                         input: String::new(),
+                        title_cursor: 0,
                         notes: String::new(),
+                        notes_cursor: 0,
                         created_at: now,
                         updated_at: now,
                         focus: FocusedField::Title,
@@ -423,13 +453,29 @@ impl App {
                 self.mode = InputMode::Normal;
             }
             event::KeyCode::Enter => {
+                if let InputMode::Popup(PopupState::EditTodo {
+                    notes,
+                    notes_cursor,
+                    focus,
+                    ..
+                }) = &mut self.mode
+                {
+                    if matches!(focus, FocusedField::Notes)
+                        && !key.modifiers.contains(event::KeyModifiers::CONTROL)
+                    {
+                        insert_char_at(notes, notes_cursor, '\n');
+                        *notes_cursor += 1;
+                        return Ok(());
+                    }
+                }
                 if let InputMode::Popup(state) = &mut self.mode {
                     match state {
                         PopupState::AddTodo { category, input, notes, created_at, updated_at, .. } => {
                             ops::add_todo(&self.store, *category, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) }, Some(*created_at), Some(*updated_at))?;
                         },
-                        PopupState::EditTodo { id, input, notes, created_at, updated_at, .. } => {
-                             ops::edit_todo(&self.store, *id, Some(input.clone()), Some(notes.clone()), Some(*created_at), Some(*updated_at))?;
+                        PopupState::EditTodo { id, input, notes, created_at, .. } => {
+                             let now = Local::now().timestamp();
+                             ops::edit_todo(&self.store, *id, Some(input.clone()), Some(notes.clone()), Some(*created_at), Some(now))?;
                         },
                          PopupState::AddSub { todo_id, input, notes, created_at, updated_at, .. } => {
                              ops::add_subtask(&self.store, *todo_id, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) }, Some(*created_at), Some(*updated_at))?;
@@ -475,10 +521,16 @@ impl App {
             event::KeyCode::Left => {
                 if let InputMode::Popup(state) = &mut self.mode {
                     match state {
-                        PopupState::AddTodo { focus, date_unit, .. } | PopupState::EditTodo { focus, date_unit, .. } |
-                        PopupState::AddSub { focus, date_unit, .. } | PopupState::EditSub { focus, date_unit, .. } => {
-                            if matches!(focus, FocusedField::Created | FocusedField::Updated) {
-                                *date_unit = date_unit.checked_sub(1).unwrap_or(5);
+                        PopupState::AddTodo { focus, date_unit, title_cursor, notes_cursor, .. } |
+                        PopupState::EditTodo { focus, date_unit, title_cursor, notes_cursor, .. } |
+                        PopupState::AddSub { focus, date_unit, title_cursor, notes_cursor, .. } |
+                        PopupState::EditSub { focus, date_unit, title_cursor, notes_cursor, .. } => {
+                            match focus {
+                                FocusedField::Title => *title_cursor = title_cursor.saturating_sub(1),
+                                FocusedField::Notes => *notes_cursor = notes_cursor.saturating_sub(1),
+                                FocusedField::Created | FocusedField::Updated => {
+                                    *date_unit = date_unit.checked_sub(1).unwrap_or(5);
+                                }
                             }
                         }
                         _ => {}
@@ -488,10 +540,20 @@ impl App {
             event::KeyCode::Right => {
                 if let InputMode::Popup(state) = &mut self.mode {
                     match state {
-                        PopupState::AddTodo { focus, date_unit, .. } | PopupState::EditTodo { focus, date_unit, .. } |
-                        PopupState::AddSub { focus, date_unit, .. } | PopupState::EditSub { focus, date_unit, .. } => {
-                            if matches!(focus, FocusedField::Created | FocusedField::Updated) {
-                                *date_unit = (*date_unit + 1) % 6;
+                        PopupState::AddTodo { input, notes, focus, date_unit, title_cursor, notes_cursor, .. } |
+                        PopupState::EditTodo { input, notes, focus, date_unit, title_cursor, notes_cursor, .. } |
+                        PopupState::AddSub { input, notes, focus, date_unit, title_cursor, notes_cursor, .. } |
+                        PopupState::EditSub { input, notes, focus, date_unit, title_cursor, notes_cursor, .. } => {
+                            match focus {
+                                FocusedField::Title => {
+                                    *title_cursor = (*title_cursor + 1).min(input.chars().count());
+                                }
+                                FocusedField::Notes => {
+                                    *notes_cursor = (*notes_cursor + 1).min(notes.chars().count());
+                                }
+                                FocusedField::Created | FocusedField::Updated => {
+                                    *date_unit = (*date_unit + 1) % 6;
+                                }
                             }
                         }
                         _ => {}
@@ -541,13 +603,19 @@ impl App {
             event::KeyCode::Char(c) => {
                  if let InputMode::Popup(state) = &mut self.mode {
                     match state {
-                        PopupState::AddTodo { input, notes, focus, .. } | 
-                        PopupState::EditTodo { input, notes, focus, .. } |
-                        PopupState::AddSub { input, notes, focus, .. } | 
-                        PopupState::EditSub { input, notes, focus, .. } => {
+                        PopupState::AddTodo { input, notes, title_cursor, notes_cursor, focus, .. } | 
+                        PopupState::EditTodo { input, notes, title_cursor, notes_cursor, focus, .. } |
+                        PopupState::AddSub { input, notes, title_cursor, notes_cursor, focus, .. } | 
+                        PopupState::EditSub { input, notes, title_cursor, notes_cursor, focus, .. } => {
                             match focus {
-                                FocusedField::Title => input.push(c),
-                                FocusedField::Notes => notes.push(c),
+                                FocusedField::Title => {
+                                    insert_char_at(input, title_cursor, c);
+                                    *title_cursor += 1;
+                                }
+                                FocusedField::Notes => {
+                                    insert_char_at(notes, notes_cursor, c);
+                                    *notes_cursor += 1;
+                                }
                                 _ => {}
                             }
                         },
@@ -558,13 +626,21 @@ impl App {
             event::KeyCode::Backspace => {
                  if let InputMode::Popup(state) = &mut self.mode {
                     match state {
-                        PopupState::AddTodo { input, notes, focus, .. } | 
-                        PopupState::EditTodo { input, notes, focus, .. } |
-                        PopupState::AddSub { input, notes, focus, .. } | 
-                        PopupState::EditSub { input, notes, focus, .. } => {
+                        PopupState::AddTodo { input, notes, title_cursor, notes_cursor, focus, .. } | 
+                        PopupState::EditTodo { input, notes, title_cursor, notes_cursor, focus, .. } |
+                        PopupState::AddSub { input, notes, title_cursor, notes_cursor, focus, .. } | 
+                        PopupState::EditSub { input, notes, title_cursor, notes_cursor, focus, .. } => {
                             match focus {
-                                FocusedField::Title => { input.pop(); }
-                                FocusedField::Notes => { notes.pop(); }
+                                FocusedField::Title => {
+                                    if remove_char_before_cursor(input, title_cursor) {
+                                        *title_cursor = title_cursor.saturating_sub(1);
+                                    }
+                                }
+                                FocusedField::Notes => {
+                                    if remove_char_before_cursor(notes, notes_cursor) {
+                                        *notes_cursor = notes_cursor.saturating_sub(1);
+                                    }
+                                }
                                 _ => {}
                             }
                         },
@@ -575,6 +651,40 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+
+    pub fn current_popup_cursor(&self) -> Option<(FocusedField, usize)> {
+        match &self.mode {
+            InputMode::Popup(PopupState::AddTodo {
+                focus,
+                title_cursor,
+                notes_cursor,
+                ..
+            })
+            | InputMode::Popup(PopupState::EditTodo {
+                focus,
+                title_cursor,
+                notes_cursor,
+                ..
+            })
+            | InputMode::Popup(PopupState::AddSub {
+                focus,
+                title_cursor,
+                notes_cursor,
+                ..
+            })
+            | InputMode::Popup(PopupState::EditSub {
+                focus,
+                title_cursor,
+                notes_cursor,
+                ..
+            }) => match focus {
+                FocusedField::Title => Some((*focus, *title_cursor)),
+                FocusedField::Notes => Some((*focus, *notes_cursor)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn reload(&mut self) -> anyhow::Result<()> {
@@ -592,6 +702,51 @@ impl App {
         } else {
             None
         }
+    }
+
+    fn move_kanban_horizontal(&mut self, delta: isize) {
+        if self.view_mode != ViewMode::Kanban || self.rows.is_empty() || delta == 0 {
+            return;
+        }
+
+        let categories = State::all_categories();
+        let Some(current_category) = self.get_current_category() else {
+            return;
+        };
+        let Some(current_lane) = categories.iter().position(|cat| *cat == current_category) else {
+            return;
+        };
+
+        let target_lane = current_lane as isize + delta;
+        if !(0..categories.len() as isize).contains(&target_lane) {
+            return;
+        }
+
+        let current_rows = self.rows_for_lane(current_category);
+        let target_category = categories[target_lane as usize];
+        let target_rows = self.rows_for_lane(target_category);
+        if target_rows.is_empty() {
+            return;
+        }
+
+        let current_position = current_rows
+            .iter()
+            .position(|row_index| *row_index == self.cursor)
+            .unwrap_or(0);
+        let target_position = current_position.min(target_rows.len().saturating_sub(1));
+        self.cursor = target_rows[target_position];
+    }
+
+    fn rows_for_lane(&self, category: Category) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row_index, row)| match row {
+                RowRef::Header(cat) if *cat == category => Some(row_index),
+                RowRef::Item { category: cat, .. } if *cat == category => Some(row_index),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn get_current_item_notes(&self) -> Option<String> {
@@ -626,6 +781,28 @@ impl App {
          None
     }
 
+}
+
+fn char_to_byte_index(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len())
+}
+
+fn insert_char_at(text: &mut String, cursor: &usize, ch: char) {
+    let byte_index = char_to_byte_index(text, *cursor);
+    text.insert(byte_index, ch);
+}
+
+fn remove_char_before_cursor(text: &mut String, cursor: &usize) -> bool {
+    if *cursor == 0 {
+        return false;
+    }
+    let start = char_to_byte_index(text, cursor.saturating_sub(1));
+    let end = char_to_byte_index(text, *cursor);
+    text.replace_range(start..end, "");
+    true
 }
 
 fn find_sub_recursive(subs: &[crate::core::model::SubTask], id: u64) -> Option<&crate::core::model::SubTask> {
