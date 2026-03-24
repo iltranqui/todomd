@@ -162,7 +162,16 @@ impl App {
     pub fn run(&mut self) -> anyhow::Result<()> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            event::PushKeyboardEnhancementFlags(
+                event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    | event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | event::KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            )
+        )?;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
 
@@ -171,6 +180,7 @@ impl App {
         disable_raw_mode()?;
         execute!(
             terminal.backend_mut(),
+            event::PopKeyboardEnhancementFlags,
             LeaveAlternateScreen,
             DisableMouseCapture
         )?;
@@ -257,6 +267,9 @@ impl App {
     }
 
     fn handle_normal(&mut self, key: event::KeyEvent) -> anyhow::Result<()> {
+        if key.kind != event::KeyEventKind::Press {
+            return Ok(());
+        }
         let action = keymap::map_key(key);
         self.perform_action(action)
     }
@@ -457,54 +470,132 @@ impl App {
     }
 
     fn handle_popup(&mut self, key: event::KeyEvent) -> anyhow::Result<()> {
+        if key.kind != event::KeyEventKind::Press {
+            return Ok(());
+        }
+
         match key.code {
             event::KeyCode::Esc => {
                 self.mode = InputMode::Normal;
             }
-            event::KeyCode::Enter => {
-                if let InputMode::Popup(PopupState::EditTodo {
-                    notes,
-                    notes_cursor,
-                    focus,
-                    ..
-                }) = &mut self.mode
-                {
-                    if matches!(focus, FocusedField::Notes)
-                        && !key.modifiers.contains(event::KeyModifiers::CONTROL)
-                    {
-                        insert_char_at(notes, notes_cursor, '\n');
-                        *notes_cursor += 1;
-                        return Ok(());
-                    }
-                }
+            event::KeyCode::Enter | event::KeyCode::Char('\n') | event::KeyCode::Char('\r') => {
+                let has_modifiers = key
+                    .modifiers
+                    .intersects(event::KeyModifiers::SHIFT | event::KeyModifiers::CONTROL | event::KeyModifiers::ALT);
+
                 if let InputMode::Popup(state) = &mut self.mode {
                     match state {
-                        PopupState::AddTodo { category, input, notes, created_at, updated_at, .. } => {
-                            ops::add_todo(&self.store, *category, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) }, Some(*created_at), Some(*updated_at))?;
-                        },
-                        PopupState::EditTodo { id, input, notes, created_at, .. } => {
-                             let now = Local::now().timestamp();
-                             ops::edit_todo(&self.store, *id, Some(input.clone()), Some(notes.clone()), Some(*created_at), Some(now))?;
-                        },
-                         PopupState::AddSub { todo_id, input, notes, created_at, updated_at, .. } => {
-                             ops::add_subtask(&self.store, *todo_id, input.clone(), if notes.is_empty() { None } else { Some(notes.clone()) }, Some(*created_at), Some(*updated_at))?;
-                          },
-                          PopupState::EditSub { sub_id, input, notes, created_at, updated_at, .. } => {
-                              ops::edit_subtask(&self.store, 0, *sub_id, Some(input.clone()), None, Some(notes.clone()), Some(*created_at), Some(*updated_at))?;
-                          },
-                         PopupState::DeleteConfirm { id, is_sub } => {
-                             if *is_sub {
-                                 ops::remove_subtask(&self.store, 0, *id)?;
-                             } else {
-                                 ops::remove_todo(&self.store, *id)?;
-                             }
-                         },
-                         PopupState::Move { id, current_selection } => {
+                        PopupState::AddTodo {
+                            category,
+                            input,
+                            notes,
+                            created_at,
+                            updated_at,
+                            focus,
+                            notes_cursor,
+                            ..
+                        } => {
+                            if matches!(focus, FocusedField::Notes) && !has_modifiers {
+                                insert_char_at(notes, notes_cursor, '\n');
+                                *notes_cursor += 1;
+                                return Ok(());
+                            }
+                            ops::add_todo(
+                                self.store.as_ref(),
+                                *category,
+                                input.clone(),
+                                if notes.is_empty() { None } else { Some(notes.clone()) },
+                                Some(*created_at),
+                                Some(*updated_at),
+                            )?;
+                        }
+                        PopupState::EditTodo {
+                            id,
+                            input,
+                            notes,
+                            created_at,
+                            focus,
+                            notes_cursor,
+                            ..
+                        } => {
+                            if matches!(focus, FocusedField::Notes) && !has_modifiers {
+                                insert_char_at(notes, notes_cursor, '\n');
+                                *notes_cursor += 1;
+                                return Ok(());
+                            }
+                            let now = Local::now().timestamp();
+                            ops::edit_todo(
+                                self.store.as_ref(),
+                                *id,
+                                Some(input.clone()),
+                                Some(notes.clone()),
+                                Some(*created_at),
+                                Some(now),
+                            )?;
+                        }
+                        PopupState::AddSub {
+                            todo_id,
+                            input,
+                            notes,
+                            created_at,
+                            updated_at,
+                            focus,
+                            notes_cursor,
+                            ..
+                        } => {
+                            if matches!(focus, FocusedField::Notes) && !has_modifiers {
+                                insert_char_at(notes, notes_cursor, '\n');
+                                *notes_cursor += 1;
+                                return Ok(());
+                            }
+                            ops::add_subtask(
+                                self.store.as_ref(),
+                                *todo_id,
+                                input.clone(),
+                                if notes.is_empty() { None } else { Some(notes.clone()) },
+                                Some(*created_at),
+                                Some(*updated_at),
+                            )?;
+                        }
+                        PopupState::EditSub {
+                            sub_id,
+                            input,
+                            notes,
+                            created_at,
+                            updated_at,
+                            focus,
+                            notes_cursor,
+                            ..
+                        } => {
+                            if matches!(focus, FocusedField::Notes) && !has_modifiers {
+                                insert_char_at(notes, notes_cursor, '\n');
+                                *notes_cursor += 1;
+                                return Ok(());
+                            }
+                            ops::edit_subtask(
+                                self.store.as_ref(),
+                                0,
+                                *sub_id,
+                                Some(input.clone()),
+                                None,
+                                Some(notes.clone()),
+                                Some(*created_at),
+                                Some(*updated_at),
+                            )?;
+                        }
+                        PopupState::DeleteConfirm { id, is_sub } => {
+                            if *is_sub {
+                                ops::remove_subtask(self.store.as_ref(), 0, *id)?;
+                            } else {
+                                ops::remove_todo(self.store.as_ref(), *id)?;
+                            }
+                        }
+                        PopupState::Move { id, current_selection } => {
                             let cats = State::all_categories();
                             if let Some(cat) = cats.get(*current_selection) {
-                                 ops::move_todo(&self.store, *id, *cat)?;
+                                ops::move_todo(self.store.as_ref(), *id, *cat)?;
                             }
-                        },
+                        }
                         PopupState::Message { .. } => {}
                     }
                 }
@@ -610,6 +701,9 @@ impl App {
                 }
             }
             event::KeyCode::Char(c) => {
+                 if key.kind != event::KeyEventKind::Press {
+                    return Ok(());
+                 }
                  if let InputMode::Popup(state) = &mut self.mode {
                     match state {
                         PopupState::AddTodo { input, notes, title_cursor, notes_cursor, focus, .. } | 
@@ -633,6 +727,9 @@ impl App {
                  }
             }
             event::KeyCode::Backspace => {
+                 if key.kind != event::KeyEventKind::Press {
+                    return Ok(());
+                 }
                  if let InputMode::Popup(state) = &mut self.mode {
                     match state {
                         PopupState::AddTodo { input, notes, title_cursor, notes_cursor, focus, .. } | 
@@ -663,6 +760,9 @@ impl App {
     }
 
     fn handle_interactive_move(&mut self, key: event::KeyEvent) -> anyhow::Result<()> {
+        if key.kind != event::KeyEventKind::Press {
+            return Ok(());
+        }
         match key.code {
             event::KeyCode::Esc | event::KeyCode::Enter => {
                 self.mode = InputMode::Normal;
