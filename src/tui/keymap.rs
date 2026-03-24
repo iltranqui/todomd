@@ -15,6 +15,7 @@ pub enum Action {
     MarkDone,
     UndoDone,
     Move,
+    InteractiveMove,
     NewSubtask,
     ToggleSubtask,
     Color,
@@ -56,6 +57,7 @@ pub fn map_key(key: KeyEvent) -> Action {
         KeyCode::Char('x') => Action::MarkDone, // or 'd' also? instructions say 'd' or 'x'. Let's map 'x' to done, 'd' to delete confirms.
         KeyCode::Char('u') => Action::UndoDone,
         KeyCode::Char('m') => Action::Move,
+        KeyCode::Char('M') => Action::InteractiveMove,
         KeyCode::Char('s') => Action::NewSubtask,
         KeyCode::Char('n') => Action::ToggleNotes,
         KeyCode::Char(' ') => Action::ToggleSubtask,

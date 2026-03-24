@@ -29,6 +29,7 @@ pub enum ViewMode {
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputMode {
     Normal,
+    InteractiveMove,
     Popup(PopupState),
 }
 
@@ -209,6 +210,7 @@ impl App {
     fn handle_key(&mut self, key: event::KeyEvent) -> anyhow::Result<()> {
         match &mut self.mode {
             InputMode::Normal => self.handle_normal(key),
+            InputMode::InteractiveMove => self.handle_interactive_move(key),
             InputMode::Popup(_) => self.handle_popup(key),
         }
     }
@@ -217,7 +219,7 @@ impl App {
         match mouse.kind {
             event::MouseEventKind::ScrollDown => {
                 match &mut self.mode {
-                    InputMode::Normal => self.perform_action(keymap::Action::Down)?,
+                    InputMode::Normal | InputMode::InteractiveMove => self.perform_action(keymap::Action::Down)?,
                     InputMode::Popup(state) => match state {
                         PopupState::Move { current_selection, .. } => {
                             *current_selection = (*current_selection + 1).min(3);
@@ -234,7 +236,7 @@ impl App {
             }
             event::MouseEventKind::ScrollUp => {
                 match &mut self.mode {
-                    InputMode::Normal => self.perform_action(keymap::Action::Up)?,
+                    InputMode::Normal | InputMode::InteractiveMove => self.perform_action(keymap::Action::Up)?,
                     InputMode::Popup(state) => match state {
                         PopupState::Move { current_selection, .. } => {
                             *current_selection = current_selection.saturating_sub(1);
@@ -413,6 +415,13 @@ impl App {
                 if let Some(RowRef::Item { id, depth, .. }) = self.rows.get(self.cursor) {
                     if *depth == 0 {
                         self.mode = InputMode::Popup(PopupState::Move { id: *id, current_selection: 0 });
+                    }
+                }
+            }
+            keymap::Action::InteractiveMove => {
+                if let Some(RowRef::Item { depth, .. }) = self.rows.get(self.cursor) {
+                    if *depth == 0 {
+                        self.mode = InputMode::InteractiveMove;
                     }
                 }
             }
@@ -649,6 +658,52 @@ impl App {
                  }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_interactive_move(&mut self, key: event::KeyEvent) -> anyhow::Result<()> {
+        match key.code {
+            event::KeyCode::Esc | event::KeyCode::Enter => {
+                self.mode = InputMode::Normal;
+            }
+            event::KeyCode::Char('h') | event::KeyCode::Left => {
+                self.move_task_horizontal(-1)?;
+            }
+            event::KeyCode::Char('l') | event::KeyCode::Right => {
+                self.move_task_horizontal(1)?;
+            }
+            event::KeyCode::Char('j') | event::KeyCode::Down => {
+                self.perform_action(keymap::Action::Down)?;
+            }
+            event::KeyCode::Char('k') | event::KeyCode::Up => {
+                self.perform_action(keymap::Action::Up)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn move_task_horizontal(&mut self, delta: isize) -> anyhow::Result<()> {
+        if let Some(RowRef::Item { id, category, depth }) = self.rows.get(self.cursor).cloned() {
+            if depth == 0 {
+                let cats = State::all_categories();
+                if let Some(pos) = cats.iter().position(|c| *c == category) {
+                    let next_pos = (pos as isize + delta).max(0).min(cats.len() as isize - 1);
+                    if next_pos != pos as isize {
+                        let target_cat = cats[next_pos as usize];
+                        ops::move_todo(self.store.as_ref(), id, target_cat)?;
+                        self.reload()?;
+                        // Restore cursor to the moved item
+                        if let Some(new_idx) = self.rows.iter().position(|r| match r {
+                            RowRef::Item { id: i, .. } => *i == id,
+                            _ => false,
+                        }) {
+                            self.cursor = new_idx;
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }

@@ -25,7 +25,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         draw_document(f, app, chunks[0]);
     }
-    draw_help(f, chunks[1], app.view_mode);
+    draw_help(f, chunks[1], app);
 
     if let InputMode::Popup(ref popup) = app.mode {
         draw_popup(f, app, popup);
@@ -419,11 +419,14 @@ fn find_sub_recursive_static(subs: &[crate::core::model::SubTask], id: u64) -> O
     None
 }
 
-fn draw_help(f: &mut Frame, area: Rect, view_mode: ViewMode) {
+fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::default().borders(Borders::TOP);
-    let text = match view_mode {
-        ViewMode::Classic => "j/k move | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit",
-        ViewMode::Kanban => "j/k move | h/l lane | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit",
+    let text = match app.mode {
+        InputMode::InteractiveMove => "h/l move task | j/k select | enter/esc exit move mode",
+        _ => match app.view_mode {
+            ViewMode::Classic => "j/k move | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit",
+            ViewMode::Kanban => "j/k move | h/l lane | Shift+j/k reorder | enter edit | a add | s add-sub | d del | space/x done | n notes | C move-completed | u undo | q quit",
+        },
     };
     let p = Paragraph::new(text).block(block).style(Style::default().fg(Color::DarkGray));
     f.render_widget(p, area);
